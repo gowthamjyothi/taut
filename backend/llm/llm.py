@@ -22,7 +22,12 @@ class _RotatingLLMPool:
     supplies the model for it. Rotation is a plain round-robin (each key and
     base url takes an equal share of the traffic), a 429 puts just that one
     entry on a retry-after cooldown, and the request fails over to the next
-    available entry so one exhausted key never stalls the app.
+    available entry so one exhausted key never stalls the app. A 400 that
+    rejects the prompt itself (a free-tier single-request cap or a context
+    limit) also fails over to the next entry — the limit is per provider
+    and per key, so another entry with a larger limit or a paid tier can
+    still serve the request. No cooldown is applied for that case: the
+    entry remains usable for shorter prompts.
     """
 
     def __init__(self, entries):
@@ -136,6 +141,51 @@ class _RotatingLLMPool:
                 time.monotonic() + cooldown,
             )
 
+    @staticmethod
+    def _is_prompt_length_exceeded(error: Exception) -> bool:
+        """True when a provider rejected the request because the prompt
+        itself is too long: a free-tier single-request cap ("this prompt is
+        longer than the free tier allows for a single request", the
+        orcarouter-style free models) or a model context-length limit
+        (OpenAI's context_length_exceeded).
+
+        Such a rejection is per provider and per key — another pool entry
+        may accept the same prompt — so the pool fails over instead of
+        surfacing the error. Quota exhaustion is different (nothing to
+        rotate to) and stays non-rotating.
+        """
+        status = getattr(error, "status_code", None)
+        if status not in (400, 413):
+            return False
+        body = getattr(error, "body", None)
+        details = body.get("error", body) if isinstance(body, dict) else {}
+        code = str(details.get("code", "")) if isinstance(details, dict) else ""
+        message = (
+            str(details.get("message") or error)
+            if isinstance(details, dict)
+            else str(body or error)
+        )
+        description = " ".join((code, message)).casefold()
+        return any(
+            marker in description
+            for marker in (
+                "free tier",
+                "free-tier",
+                "prompt is longer",
+                "longer than the free",
+                "context_length_exceeded",
+                "context length",
+                "context window",
+                "maximum context",
+                "prompt too long",
+                "input too long",
+                "too many input tokens",
+                "request too large",
+                "reduce the length",
+                "shorten",
+            )
+        )
+
 
 class LLMClient(_RotatingLLMPool):
     def __init__(self):
@@ -163,6 +213,7 @@ class LLMClient(_RotatingLLMPool):
 
     async def create_completion(self, *, on_retry=None, **request):
         attempted = set()
+        prompt_capped = False
         for attempt in range(1, len(self.entries) + 1):
             selected = await self._next_available_entry(attempted)
             if selected is None:
@@ -184,6 +235,15 @@ class LLMClient(_RotatingLLMPool):
                     ) from exc
                 raise
             except APIStatusError as exc:
+                if self._is_prompt_length_exceeded(exc):
+                    # The prompt is too long for this key's free-tier cap or
+                    # context limit: fail over to the next key (another
+                    # account or tier may accept it) with no cooldown, since
+                    # this entry can still serve shorter prompts.
+                    prompt_capped = True
+                    if attempt < len(self.entries) and on_retry is not None:
+                        await on_retry(attempt, len(self.entries))
+                    continue
                 if not self._is_retryable_rate_limit(exc):
                     raise
                 self._mark_rate_limited(index, exc)
@@ -192,6 +252,13 @@ class LLMClient(_RotatingLLMPool):
                 if on_retry is not None:
                     await on_retry(attempt, len(self.entries))
 
+        if prompt_capped:
+            raise RuntimeError(
+                "This request is longer than the configured LLM keys' "
+                "free-tier prompt caps or context limits allow. Shorten the "
+                "conversation, start a new chat, or configure a key with a "
+                "larger context window."
+            )
         raise RuntimeError("No configured LLM client was available")
 
     async def generate(self, content: str, effort: str = "low") -> str:
@@ -283,8 +350,11 @@ class UserLLMClient(_RotatingLLMPool):
     round-robin pool: each entry takes an equal share of the traffic, a 429
     cools down just that entry while the request fails over to the next one,
     and more keys / more providers means more parallel capacity and faster
-    runs. Whichever entry serves a request also supplies its provider's
-    model name, so mixed providers stay correct.
+    runs. A 400 that rejects the prompt as too long (free-tier single-
+    request cap or context limit) also fails over, because another saved
+    provider may accept the same prompt. Whichever entry serves a request
+    also supplies its provider's model name, so mixed providers stay
+    correct — including on failover.
     """
 
     def __init__(self, providers):
@@ -323,32 +393,49 @@ class UserLLMClient(_RotatingLLMPool):
     async def create_completion(self, *, on_retry=None, **request):
         attempted = set()
         rate_limited = False
+        prompt_capped = False
         for attempt in range(1, len(self.entries) + 1):
             selected = await self._next_available_entry(attempted)
             if selected is None:
                 break
             index, client, model = selected
             attempted.add(index)
-            request.setdefault("model", model)
-            try:
-                return await client.chat.completions.create(**request)
-            except APIStatusError as exc:
-                retryable = self._is_retryable_rate_limit(exc)
-                if retryable:
-                    self._mark_rate_limited(index, exc)
-                    rate_limited = True
-                    if attempt < len(self.entries):
-                        if on_retry is not None:
-                            await on_retry(attempt, len(self.entries))
-                        continue
-                    # Every entry is on cooldown: surface the last 429
-                    # so the user knows to add keys or wait.
-                elif exc.status_code == 400 and "reasoning_effort" in request:
-                    # Plenty of OpenAI-compatible providers reject
-                    # reasoning_effort; retry once without it.
-                    request.pop("reasoning_effort", None)
+            # Whichever entry serves the request supplies its provider's
+            # model — also on failover, so a request that lands on a
+            # different base url never carries another provider's model.
+            request["model"] = model
+            while True:
+                try:
                     return await client.chat.completions.create(**request)
-                raise
+                except APIStatusError as exc:
+                    if self._is_prompt_length_exceeded(exc):
+                        # The prompt is too long for this entry's free-tier
+                        # cap or context limit: fail over to the next entry
+                        # (a provider with a larger limit or a paid tier can
+                        # still take it), with no cooldown — the entry may
+                        # serve shorter prompts fine.
+                        prompt_capped = True
+                        break
+                    if self._is_retryable_rate_limit(exc):
+                        self._mark_rate_limited(index, exc)
+                        rate_limited = True
+                        break
+                    if exc.status_code == 400 and "reasoning_effort" in request:
+                        # Plenty of OpenAI-compatible providers reject
+                        # reasoning_effort; retry once without it on this
+                        # same entry.
+                        request.pop("reasoning_effort", None)
+                        continue
+                    raise
+            if attempt < len(self.entries) and on_retry is not None:
+                await on_retry(attempt, len(self.entries))
+        if prompt_capped:
+            raise RuntimeError(
+                "Every configured provider rejected this request as too "
+                "long for its free-tier prompt cap or context limit. Shorten "
+                "the conversation, start a new chat, or add a provider with "
+                "a larger context window."
+            )
         if rate_limited:
             raise RuntimeError(
                 "Every configured api key is rate limited right now; "
