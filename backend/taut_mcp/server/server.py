@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from mcp.server.fastmcp import FastMCP
 
 from taut_mcp.server.tools.browser import (
-    BrowserCompanion,
+    BrowserDaemonClient,
     register_browser_tools,
 )
 from taut_mcp.server.tools.files import register_file_tools
@@ -81,10 +81,6 @@ async def lifespan(server: FastMCP):
 
     # 3. Plugin configuration
 
-    browser_enabled = (
-        os.getenv("TAUT_BROWSER_ENABLED", "false").lower() == "true"
-    )
-
     web_enabled = (
         os.getenv("TAUT_WEB_ENABLED", "false").lower() == "true"
     )
@@ -92,10 +88,9 @@ async def lifespan(server: FastMCP):
     preview_url = os.getenv("TAUT_BROWSER_PREVIEW_URL", "")
 
     log("[TAUT MCP] Plugin configuration:")
-    log(f"  Browser enabled: {browser_enabled}")
     log(f"  Web enabled: {web_enabled}")
 
-    browser_companion = None
+    browser_client = None
 
     try:
 
@@ -136,27 +131,31 @@ async def lifespan(server: FastMCP):
 
             log("[TAUT MCP] Web tools are disabled")
 
-        # 7. Register Browser tools
+        # 7. Register browser tools (Chromium daemon)
 
-        if browser_enabled:
+        browser_client = BrowserDaemonClient.from_env()
+        if browser_client is not None:
 
-            if not preview_url:
-                raise RuntimeError(
-                    "TAUT_BROWSER_PREVIEW_URL is required for browser tools"
+            if not await browser_client.health():
+                log("[TAUT MCP] Chromium daemon is not healthy; browser tools disabled")
+                await browser_client.close()
+                browser_client = None
+
+            else:
+
+                log("[TAUT MCP] Registering Chromium browser tools...")
+
+                register_browser_tools(
+                    server,
+                    browser_client,
+                    preview_url,
+                    workspace_root,
                 )
 
-            log("[TAUT MCP] Starting browser companion...")
+                log("[TAUT MCP] Browser tools registered")
 
-            browser_companion = await BrowserCompanion.start(
-                preview_url
-            )
-
-            register_browser_tools(
-                server,
-                browser_companion,
-            )
-
-            log("[TAUT MCP] Browser tools registered")
+        else:
+            log("[TAUT MCP] Browser daemon is not configured")
 
         log("[TAUT MCP] MCP server ready")
 
@@ -164,8 +163,8 @@ async def lifespan(server: FastMCP):
 
     finally:
 
-        if browser_companion is not None:
-            await browser_companion.close()
+        if browser_client is not None:
+            await browser_client.close()
 
         log("[TAUT MCP] MCP server shutting down")
 

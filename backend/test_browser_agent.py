@@ -6,7 +6,7 @@ chat builds so the chat Browser tab can render them: token-authenticated
 (so generated pages cannot reach TAUT's session), and inline.
 
 The browser agent is a separate LLM lane with its own system prompt: it
-drives the running preview through the PyQt6 browser companion's tools
+drives the running preview through the Chromium browser daemon tools
 (read_elements, click, fill, scroll, navigate, inspect, console_errors,
 screenshot), streams its findings, and ends with a FIX PROMPT the agent
 tab can execute. These tests cover the fix-prompt extraction, the manager
@@ -413,34 +413,41 @@ def _sse_events(body):
 class BrowserToolRegistrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_browser_tools_register_with_validation(self):
         from mcp.server.fastmcp import FastMCP
+        from mcp.server.fastmcp.exceptions import ToolError
         from taut_mcp.server.tools.browser import register_browser_tools
 
         calls = []
 
-        class FakeCompanion:
-            preview_url = "http://127.0.0.1:8080"
-
+        class FakeDaemon:
             async def call(self, action, **arguments):
                 calls.append((action, arguments))
                 return {"ok": True}
 
         mcp = FastMCP("browser-tools-test")
-        register_browser_tools(mcp, FakeCompanion())
+        register_browser_tools(mcp, FakeDaemon(), "http://127.0.0.1:8080")
         tools = await mcp.list_tools()
         self.assertEqual(
             sorted(tool.name for tool in tools),
             [
                 "browser_click",
+                "browser_close_tab",
                 "browser_console_errors",
                 "browser_fill",
+                "browser_gmail_send",
+                "browser_gmail_status",
                 "browser_inspect",
                 "browser_navigate",
+                "browser_open",
                 "browser_read_elements",
+                "browser_read_page",
                 "browser_screenshot",
                 "browser_scroll",
+                "browser_search",
+                "browser_switch_tab",
+                "browser_tabs",
             ],
         )
-        # The new tools forward to the companion actions.
+        # The tools forward to the daemon actions.
         await mcp.call_tool("browser_read_elements", {"selector": ""})
         await mcp.call_tool("browser_scroll", {"dy": 400})
         await mcp.call_tool("browser_fill", {"selector": "#x", "value": "hi"})
@@ -452,6 +459,14 @@ class BrowserToolRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 ("fill", {"selector": "#x", "value": "hi"}),
             ],
         )
+
+        # New internet tools validate arguments before reaching the daemon.
+        with self.assertRaises(ToolError):
+            await mcp.call_tool("browser_open", {"url": "http://192.168.0.1/x"})
+        with self.assertRaises(ToolError):
+            await mcp.call_tool("browser_search", {"query": ""})
+        await mcp.call_tool("browser_search", {"query": "hello", "max_results": 5})
+        self.assertEqual(calls[-1], ("search", {"query": "hello", "max_results": 5}))
         # Argument validation rejects nonsense.
         with self.assertRaises(Exception):
             await mcp.call_tool("browser_scroll", {"to": "sideways"})

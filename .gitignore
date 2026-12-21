@@ -16,3 +16,6 @@ wheels/
 
 # Per-agent local workspaces
 backend/workspaces/
+
+# Shared Chromium browser profile (cookies and logins persist here)
+backend/browser_profile/

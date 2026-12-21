@@ -256,8 +256,53 @@
                                 referrerpolicy="no-referrer"
                                 src="about:blank"></iframe>
                         </div>
+                        <!-- Live Chromium browser: the shared headless browser the
+                             agent drives. Every tab, click, and page is streamed
+                             live here, and the user can click/type into the view —
+                             for example to sign into Gmail once. -->
+                        <section class="live-browser-panel" id="live-browser-panel">
+                            <div class="live-browser-heading">
+                                <h3>Live browser</h3>
+                                <span class="live-browser-status" id="live-browser-status" role="status" aria-live="polite">Connecting…</span>
+                            </div>
+                            <div class="live-browser-tabs-row">
+                                <div class="live-browser-tabs" id="live-browser-tabs"></div>
+                            </div>
+                            <form class="live-browser-urlbar" onsubmit="openLiveBrowserUrl(); return false">
+                                <input
+                                    id="live-browser-url"
+                                    type="text"
+                                    placeholder="Open a public URL (https://…)"
+                                    spellcheck="false" />
+                                <button type="submit">Open</button>
+                            </form>
+                            <div class="live-browser-view" id="live-browser-view">
+                                <img
+                                    id="live-browser-frame"
+                                    alt="Live browser view"
+                                    src=""
+                                    onclick="liveBrowserClick(event)"
+                                    onwheel="liveBrowserWheel(event)" />
+                                <div class="live-browser-empty" id="live-browser-empty">
+                                    The browser is idle. Previews open here automatically; the agent opens pages here while it works; or open any URL above.
+                                </div>
+                            </div>
+                            <div class="live-browser-typing">
+                                <input
+                                    id="live-browser-type"
+                                    type="text"
+                                    placeholder="Type text into the page (select an input on the page first)"
+                                    onkeydown="if (event.key === 'Enter') { liveBrowserType(); return false; }" />
+                                <button type="button" onclick="liveBrowserType()">Type</button>
+                                <button type="button" class="live-browser-key" data-key="Enter" onclick="liveBrowserKey('Enter')">↵</button>
+                                <button type="button" class="live-browser-key" data-key="Tab" onclick="liveBrowserKey('Tab')">⇥</button>
+                                <button type="button" class="live-browser-key" data-key="Backspace" onclick="liveBrowserKey('Backspace')">⌫</button>
+                                <button type="button" class="live-browser-key" data-key="Escape" onclick="liveBrowserKey('Escape')">Esc</button>
+                            </div>
+                            <p class="live-browser-hint">Click the view to click the page, scroll with the wheel, type above — the same Chromium session the agent uses, so logins persist.</p>
+                        </section>
                         <!-- Browser agent: a separate LLM lane that drives the
-                             running preview in the real PyQt6 browser, reports
+                             running preview in the real Chromium browser, reports
                              the loopholes it finds, and hands the agent tab a
                              fix prompt. -->
                         <section class="browser-agent-panel" id="browser-agent-panel">
@@ -267,11 +312,11 @@
                                     type="button"
                                     id="browser-agent-scan"
                                     onclick="runBrowserAgentScan()"
-                                    title="Drive the running preview in a real PyQt6 browser to find what is broken"
+                                    title="Drive the running preview in a real Chromium browser to find what is broken"
                                 >Find loopholes</button>
                             </div>
                             <p class="browser-agent-hint">
-                                The browser agent exercises the live preview in a real PyQt6 browser — reading elements, clicking, filling inputs, scrolling, and watching console errors — then summarizes what to fix as one prompt.
+                                The browser agent exercises the live preview in a real Chromium browser — reading elements, clicking, filling inputs, scrolling, and watching console errors — then summarizes what to fix as one prompt.
                             </p>
                             <p class="browser-agent-status" id="browser-agent-status" role="status" aria-live="polite"></p>
                             <div class="browser-agent-messages" id="browser-agent-messages"></div>
@@ -1065,6 +1110,7 @@
         async function openAgent(agent_id, agent_label = "Agent", clicked_element = null, updateUrl = true)
         {
             current_agent_id = agent_id;
+            connectLiveBrowser(agent_id);
             resetAgentContext();
             renderAgentToolActivity(agent_id);
             renderAgentGithub(agent_id);
@@ -2906,6 +2952,212 @@
             openLink.hidden = false;
         }
 
+        // --- Live Chromium browser view -----------------------------------
+        // One SSE stream of the shared headless Chromium: frames of the
+        // active tab, tab changes, and navigation events. The user sees
+        // everything the agent does in the browser and can take over:
+        // click, scroll, and type (for example to sign into Gmail once).
+        let live_browser_source = null;
+        let live_browser_agent = null;
+        let live_browser_tabs = [];
+        let live_browser_reconnect_timer = null;
+
+        function connectLiveBrowser(agent_id)
+        {
+            if (live_browser_agent === agent_id && live_browser_source) return;
+            disconnectLiveBrowser();
+            if (!agent_id) return;
+            live_browser_agent = agent_id;
+            setLiveBrowserStatus("Connecting\u2026");
+            const source = new EventSource(
+                `/api/agents/${encodeURIComponent(agent_id)}/browser/stream`
+            );
+            live_browser_source = source;
+            source.onmessage = (message) => {
+                let event;
+                try { event = JSON.parse(message.data); } catch (_) { return; }
+                if (event.type === "frame") {
+                    if (event.tab_id) showLiveBrowserFrame(event);
+                } else if (event.type === "tabs") {
+                    live_browser_tabs = event.tabs || [];
+                    renderLiveBrowserTabs();
+                    setLiveBrowserStatus("Live");
+                } else if (event.type === "navigation") {
+                    setLiveBrowserStatus("Opening " + (event.url || ""));
+                } else if (event.type === "error") {
+                    setLiveBrowserStatus(event.detail || "Browser stream error");
+                } else if (event.type === "closed") {
+                    setLiveBrowserStatus("Browser closed");
+                }
+            };
+            source.onerror = () => {
+                setLiveBrowserStatus("Reconnecting\u2026");
+                // EventSource retries on its own; nudge the status only.
+            };
+        }
+
+        function disconnectLiveBrowser()
+        {
+            if (live_browser_source) {
+                live_browser_source.close();
+                live_browser_source = null;
+            }
+            clearTimeout(live_browser_reconnect_timer);
+            live_browser_agent = null;
+            live_browser_tabs = [];
+            renderLiveBrowserTabs();
+        }
+
+        function setLiveBrowserStatus(text)
+        {
+            const status = document.getElementById("live-browser-status");
+            if (status) status.textContent = text;
+        }
+
+        function showLiveBrowserFrame(event)
+        {
+            const frame = document.getElementById("live-browser-frame");
+            const empty = document.getElementById("live-browser-empty");
+            if (!frame) return;
+            if (event.jpeg) {
+                frame.src = "data:image/jpeg;base64," + event.jpeg;
+                if (empty) empty.hidden = true;
+            }
+        }
+
+        function renderLiveBrowserTabs()
+        {
+            const container = document.getElementById("live-browser-tabs");
+            if (!container) return;
+            container.innerHTML = "";
+            for (const tab of live_browser_tabs) {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "live-browser-tab" + (tab.active ? " active" : "");
+                const mine = tab.label === `preview:${live_browser_agent}`;
+                const label = tab.label === "gmail" ? "Gmail"
+                    : mine ? "Preview"
+                    : tab.label === "search" ? "Search"
+                    : tab.label === "browse" ? (tab.title || "Browse")
+                    : (tab.title || tab.label || "Tab");
+                chip.textContent = label.slice(0, 24);
+                chip.title = `${tab.label} \u2014 ${tab.url}`;
+                if (tab.active) chip.title += " (active)";
+                chip.onclick = () => switchLiveBrowserTab(tab.tab_id);
+                const close = document.createElement("span");
+                close.className = "live-browser-tab-close";
+                close.textContent = "\u00d7";
+                close.onclick = (event) => {
+                    event.stopPropagation();
+                    closeLiveBrowserTab(tab.tab_id);
+                };
+                chip.appendChild(close);
+                container.appendChild(chip);
+            }
+            const frame = document.getElementById("live-browser-frame");
+            const empty = document.getElementById("live-browser-empty");
+            if (empty) empty.hidden = live_browser_tabs.length > 0 && Boolean(frame && frame.src && frame.src !== window.location.href && !frame.src.endsWith("about:blank"));
+        }
+
+        async function liveBrowserControl(payload)
+        {
+            if (!live_browser_agent) return;
+            try {
+                await fetch(
+                    `/api/agents/${encodeURIComponent(live_browser_agent)}/browser/control`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify(payload),
+                    }
+                );
+            } catch (_) {}
+        }
+
+        function liveBrowserClick(event)
+        {
+            const frame = document.getElementById("live-browser-frame");
+            if (!frame || !frame.clientWidth || !frame.clientHeight) return;
+            const x = Math.round(event.offsetX * 1280 / frame.clientWidth);
+            const y = Math.round(event.offsetY * 800 / frame.clientHeight);
+            liveBrowserControl({kind: "click", x, y});
+        }
+
+        function liveBrowserWheel(event)
+        {
+            event.preventDefault();
+            liveBrowserControl({kind: "scroll", dx: Math.round(event.deltaX), dy: Math.round(event.deltaY)});
+        }
+
+        async function liveBrowserType()
+        {
+            const input = document.getElementById("live-browser-type");
+            if (!input || !input.value) return;
+            await liveBrowserControl({kind: "type", text: input.value});
+            input.value = "";
+        }
+
+        function liveBrowserKey(key)
+        {
+            liveBrowserControl({kind: "key", key});
+        }
+
+        async function openLiveBrowserUrl()
+        {
+            const input = document.getElementById("live-browser-url");
+            const url = (input.value || "").trim();
+            if (!url || !live_browser_agent) return;
+            let target = url;
+            if (!/^https?:\/\//i.test(target)) target = "https://" + target;
+            setLiveBrowserStatus("Opening " + target);
+            try {
+                const response = await fetch(
+                    `/api/agents/${encodeURIComponent(live_browser_agent)}/browser/open`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({url: target}),
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not open the URL"));
+                }
+                input.value = "";
+            } catch (error) {
+                setLiveBrowserStatus(error.message || "Could not open the URL");
+            }
+        }
+
+        async function switchLiveBrowserTab(tab_id)
+        {
+            if (!live_browser_agent) return;
+            try {
+                await fetch(
+                    `/api/agents/${encodeURIComponent(live_browser_agent)}/browser/tabs`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({action: "switch", tab_id}),
+                    }
+                );
+            } catch (_) {}
+        }
+
+        async function closeLiveBrowserTab(tab_id)
+        {
+            if (!live_browser_agent) return;
+            try {
+                await fetch(
+                    `/api/agents/${encodeURIComponent(live_browser_agent)}/browser/tabs`,
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({action: "close", tab_id}),
+                    }
+                );
+            } catch (_) {}
+        }
+
         function refreshAgentPreview(agent_id)
         {
             if (current_agent_id !== agent_id) return;
@@ -3212,6 +3464,7 @@
         {
             current_chat_id = chat_id;
             document.getElementById("agentWindow").style.display = "none";
+            disconnectLiveBrowser();
 
             if (updateUrl) {
                 window.history.pushState({}, "", "/chat/" + encodeURIComponent(chat_id));

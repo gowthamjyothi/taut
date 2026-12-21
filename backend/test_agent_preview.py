@@ -26,17 +26,12 @@ from agents.storage import WorkspaceStorage
 from llm.llm import LLMClient
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from sandbox.workspace import RemoteWorkspace
 from openai import APIConnectionError, RateLimitError
 from taut_mcp.server.tools.browser import (
     _same_origin,
     register_browser_tools,
 )
 from taut_mcp.server.tools.files import register_file_tools
-from taut_mcp.server.tools.preview import (
-    register_preview_tools,
-    start_sandbox_preview,
-)
 
 
 class FakeSession:
@@ -59,53 +54,8 @@ class FakeBrowserCompanion:
         return {"action": action, "arguments": arguments}
 
 
-class FakeCommand:
-    def __init__(self, command_id, exit_code=None):
-        self.id = command_id
-        self.returncode = exit_code
-
-    async def wait(self):
-        return self.returncode
-
-    async def refresh(self):
-        return None
-
-    async def terminate(self):
-        self.returncode = 0
 
 
-class FakeSandbox:
-    def __init__(self):
-        self.routes = []
-        self.commands = {}
-        self.ports = []
-
-    async def update(self, ports):
-        self.ports = ports
-        self.routes = [
-            SimpleNamespace(
-                port=port,
-                url=f"https://sandbox.example.test:{port}",
-            )
-            for port in ports
-        ]
-
-    async def create_command(
-        self,
-        command,
-        args,
-        cwd,
-        env=None,
-        kill_after=None,
-    ):
-        command_id = f"command-{len(self.commands) + 1}"
-        exit_code = 0 if kill_after is not None else None
-        result = FakeCommand(command_id, exit_code)
-        self.commands[command_id] = result
-        return result
-
-    async def get_command(self, command_id):
-        return self.commands[command_id]
 
 
 class FakeFileSystem:
@@ -132,23 +82,6 @@ class FakeFileSystem:
         self.files[path] = content
 
 
-class FakeRemoteFileSystem:
-    def __init__(self):
-        self.files = {"/workspace/stale.txt": b"old"}
-
-    async def remove(self, path, recursive=False, missing_ok=False):
-        if path not in self.files and path != "/workspace" and not missing_ok:
-            raise FileNotFoundError(path)
-        if path == "/workspace" and recursive:
-            self.files.clear()
-        else:
-            self.files.pop(path, None)
-
-    async def mkdir(self, _path, recursive=False):
-        return None
-
-    async def write_bytes(self, path, content):
-        self.files[path] = content
 
 
 class FakeStream:
@@ -1197,197 +1130,6 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await previews.stop("agent-1"))
             self.assertFalse(await previews.stop("agent-1"))
 
-    async def test_remote_workspace_replaces_files_safely(self):
-        filesystem = FakeRemoteFileSystem()
-        workspace = RemoteWorkspace(SimpleNamespace(fs=filesystem))
-
-        with self.assertRaises(ValueError):
-            await workspace.replace_files({"../outside.txt": b"unsafe"})
-        self.assertIn("/workspace/stale.txt", filesystem.files)
-
-        await workspace.replace_files({
-            "frontend/index.html": b"<h1>Preview</h1>",
-            "logo.png": b"\x00\x01",
-        })
-
-        self.assertEqual(
-            filesystem.files,
-            {
-                "/workspace/frontend/index.html": b"<h1>Preview</h1>",
-                "/workspace/logo.png": b"\x00\x01",
-            },
-        )
-
-    async def test_isolated_preview_uploads_workspace_before_launch(self):
-        manager = AgentManager(None, None)
-        manager._workspace_contents = AsyncMock(return_value={
-            "backend/main.py": b"from fastapi import FastAPI\napp = FastAPI()",
-            "backend/requirements.txt": b"fastapi\nuvicorn[standard]\n",
-        })
-
-        @asynccontextmanager
-        async def fake_mcp_session(*_args, **_kwargs):
-            yield object()
-
-        manager._mcp_session = fake_mcp_session
-        filesystem = FakeRemoteFileSystem()
-        sandbox = SimpleNamespace(fs=filesystem)
-
-        @asynccontextmanager
-        async def fake_sandbox_context(_agent_id):
-            yield sandbox, True
-
-        launch = AsyncMock(return_value={
-            "url": "https://sandbox.example.test",
-            "port": 30000,
-        })
-        with (
-            patch("agents.manager.get_project_sandbox", fake_sandbox_context),
-            patch("agents.manager.start_sandbox_preview", launch),
-        ):
-            preview = await manager._start_isolated_preview(
-                "agent-1",
-                {},
-                [
-                    "/opt/render/project/src/.venv/bin/python3.13",
-                    "-m",
-                    "uvicorn",
-                    "main:app",
-                    "--port",
-                    "{port}",
-                ],
-                install_command=None,
-                cwd="/workspace/backend",
-            )
-
-        self.assertEqual(preview["runner"], "vercel")
-        self.assertEqual(
-            filesystem.files["/workspace/backend/main.py"],
-            b"from fastapi import FastAPI\napp = FastAPI()",
-        )
-        self.assertIn(
-            "/workspace/backend/requirements.txt",
-            filesystem.files,
-        )
-        launch.assert_awaited_once_with(
-            sandbox,
-            [
-                "python3",
-                "-m",
-                "uvicorn",
-                "main:app",
-                "--port",
-                "{port}",
-            ],
-            cwd="/workspace/backend",
-            install_command=[
-                "python3",
-                "-m",
-                "pip",
-                "install",
-                "-r",
-                "requirements.txt",
-            ],
-        )
-
-    async def test_render_preview_uses_isolated_sandbox_runner(self):
-        manager = AgentManager(None, None)
-        project = {
-            "id": "agent-1",
-            "todos": [],
-            "responses": {
-                "messages": [],
-                "task_outputs": {},
-                "events": [],
-                "selected_files": [],
-                "workspace_snapshot": {"id": "checkpoint"},
-                "preview": None,
-            },
-        }
-        manager._get_project = lambda *_args: project
-        manager._save_state = lambda *_args: None
-        manager._restore_local_workspace = AsyncMock(return_value=[])
-        isolated_start = AsyncMock(return_value={
-            "url": "https://sandbox.example.test",
-            "port": 30000,
-            "runner": "vercel",
-        })
-        manager._start_isolated_preview = isolated_start
-
-        with patch.dict("os.environ", {"RENDER": "true"}):
-            with patch.object(
-                manager.local_previews,
-                "start",
-                new_callable=AsyncMock,
-            ) as local_start:
-                preview = await manager._start_preview(
-                    "agent-1",
-                    "user@example.test",
-                    ["npm", "run", "dev", "--", "--port", "{port}"],
-                    cwd="/workspace/frontend",
-                )
-
-        self.assertEqual(preview["runner"], "vercel")
-        isolated_start.assert_awaited_once()
-        local_start.assert_not_awaited()
-
-    async def test_render_preview_reuses_saved_sandbox_url(self):
-        manager = AgentManager(None, None)
-        preview = {
-            "url": "https://sandbox.example.test",
-            "port": 30000,
-            "runner": "vercel",
-        }
-        project = {
-            "id": "agent-1",
-            "todos": [],
-            "responses": {
-                "messages": [],
-                "task_outputs": {},
-                "events": [],
-                "selected_files": [],
-                "workspace_snapshot": {"id": "checkpoint"},
-                "preview": preview,
-            },
-        }
-        manager._get_project = lambda *_args: project
-
-        with patch.dict("os.environ", {"RENDER": "true"}):
-            result = await manager.ensure_preview("agent-1", "user@example.test")
-
-        self.assertEqual(result, preview)
-
-    def test_preview_redirect_requires_owned_isolated_preview(self):
-        manager = AgentManager(None, None)
-        project = {
-            "responses": {
-                "preview": {
-                    "url": "/preview/agent-1",
-                    "sandbox_url": "https://sandbox.example.test",
-                    "runner": "vercel",
-                },
-            },
-        }
-        def get_project(agent_id, email):
-            if agent_id != "agent-1" or email != "user@example.test":
-                raise HTTPException(status_code=404, detail="Agent not found")
-            return project
-
-        manager._get_project = get_project
-
-        self.assertEqual(
-            manager.get_preview_redirect_url("agent-1", "user@example.test"),
-            "https://sandbox.example.test",
-        )
-
-        project["responses"]["preview"]["sandbox_url"] = "http://127.0.0.1:8000"
-        with self.assertRaises(HTTPException) as error:
-            manager.get_preview_redirect_url("agent-1", "user@example.test")
-        self.assertEqual(error.exception.status_code, 404)
-        with self.assertRaises(HTTPException) as error:
-            manager.get_preview_redirect_url("agent-1", "other@example.test")
-        self.assertEqual(error.exception.status_code, 404)
-
     async def test_local_preview_supports_selector_event_loop(self):
         async def run_preview():
             previews = LocalPreviewManager()
@@ -1416,71 +1158,137 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.to_thread(run_in_selector_loop)
 
-    async def test_preview_tool_lifecycle_can_stop_and_restart(self):
-        mcp = FastMCP("preview-test")
-        sandbox = FakeSandbox()
-        state = {"preview": None, "stop_requested": False}
-        register_preview_tools(mcp, sandbox, state)
+    async def test_preview_start_reports_proxy_url_and_opens_browser(self):
+        manager = AgentManager(None, None)
+        project = {
+            "id": "agent-1",
+            "todos": [],
+            "responses": {
+                "messages": [],
+                "task_outputs": {},
+                "events": [],
+                "selected_files": [],
+                "workspace_snapshot": {"id": "checkpoint"},
+                "preview": None,
+            },
+        }
+        manager._get_project = lambda *_args: project
+        manager._save_state = lambda *_args: None
+        manager._restore_local_workspace = AsyncMock(return_value=[])
 
-        await mcp.call_tool(
-            "start_preview",
-            {"command": ["npm", "run", "dev", "--", "--port", "{port}"]},
+        local_preview = {
+            "url": "http://127.0.0.1:43111",
+            "port": 43111,
+            "command_id": "123",
+            "command": ["npm", "start"],
+            "install_command": None,
+            "cwd": "/workspace",
+        }
+        browser_service = SimpleNamespace(
+            ensure_started=AsyncMock(return_value=True),
+            open_preview=AsyncMock(return_value={"tab_id": "tab-1"}),
+            is_running=True,
         )
-        preview = state["preview"]
-        self.assertEqual(state["preview"], preview)
-        self.assertFalse(state["stop_requested"])
-
-        await mcp.call_tool("stop_preview", {})
-        self.assertIsNone(state["preview"])
-        self.assertTrue(state["stop_requested"])
-        self.assertEqual(sandbox.ports, [])
-
-        await mcp.call_tool(
-            "start_preview",
-            {"command": ["npm", "run", "dev", "--", "--port", "{port}"]},
-        )
-        self.assertIsNotNone(state["preview"])
-        self.assertFalse(state["stop_requested"])
-
-    async def test_preview_tool_cleans_up_command_when_route_is_missing(self):
-        class SandboxWithoutRoutes(FakeSandbox):
-            async def update(self, ports):
-                self.ports = ports
-                self.routes = []
-
-        sandbox = SandboxWithoutRoutes()
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "Vercel did not provide a URL",
+        with (
+            patch.object(
+                manager.local_previews,
+                "start",
+                new_callable=AsyncMock,
+                return_value=dict(local_preview),
+            ) as local_start,
+            patch("agents.manager.browser_service", browser_service),
         ):
-            await start_sandbox_preview(
-                sandbox,
-                ["python", "-m", "http.server", "{port}"],
+            preview = await manager._start_preview(
+                "agent-1",
+                "user@example.test",
+                ["npm", "run", "dev", "--", "--port", "{port}"],
+                cwd="/workspace/frontend",
             )
 
-        self.assertEqual(sandbox.ports, [])
-        self.assertEqual(sandbox.commands["command-1"].returncode, 0)
+        self.assertEqual(preview["runner"], "local")
+        self.assertEqual(preview["url"], "/preview/agent-1/")
+        self.assertEqual(preview["local_url"], "http://127.0.0.1:43111")
+        local_start.assert_awaited_once()
+        browser_service.open_preview.assert_awaited_once_with(
+            "agent-1", "http://127.0.0.1:43111"
+        )
 
-    async def test_isolated_preview_stop_closes_port_and_sandbox(self):
+    async def test_preview_start_survives_browser_daemon_outage(self):
         manager = AgentManager(None, None)
-        sandbox = SimpleNamespace(stop=AsyncMock())
-
-        @asynccontextmanager
-        async def fake_sandbox_context(_agent_id):
-            yield sandbox, False
-
-        preview = {"command_id": "command-1"}
+        project = {
+            "id": "agent-1",
+            "todos": [],
+            "responses": {
+                "messages": [],
+                "task_outputs": {},
+                "events": [],
+                "selected_files": [],
+                "workspace_snapshot": {"id": "checkpoint"},
+                "preview": None,
+            },
+        }
+        manager._get_project = lambda *_args: project
+        manager._save_state = lambda *_args: None
+        manager._restore_local_workspace = AsyncMock(return_value=[])
+        browser_service = SimpleNamespace(
+            ensure_started=AsyncMock(return_value=False),
+        )
         with (
-            patch("agents.manager.get_project_sandbox", fake_sandbox_context),
-            patch(
-                "agents.manager.stop_sandbox_preview",
+            patch.object(
+                manager.local_previews,
+                "start",
                 new_callable=AsyncMock,
-            ) as stop_command,
+                return_value={
+                    "url": "http://127.0.0.1:43112",
+                    "port": 43112,
+                    "command_id": "124",
+                    "command": ["npm", "start"],
+                    "install_command": None,
+                    "cwd": "/workspace",
+                },
+            ),
+            patch("agents.manager.browser_service", browser_service),
         ):
-            await manager._stop_isolated_preview("agent-1", preview)
+            preview = await manager._start_preview(
+                "agent-1",
+                "user@example.test",
+                ["npm", "run", "dev", "--", "--port", "{port}"],
+            )
 
-        stop_command.assert_awaited_once_with(sandbox, preview)
-        sandbox.stop.assert_awaited_once()
+        self.assertEqual(preview["url"], "/preview/agent-1/")
+
+    def test_preview_redirect_returns_proxy_url_for_live_local_preview(self):
+        manager = AgentManager(None, None)
+        project = {
+            "responses": {
+                "preview": {
+                    "url": "/preview/agent-1/",
+                    "runner": "local",
+                },
+            },
+        }
+
+        def get_project(agent_id, email):
+            if agent_id != "agent-1" or email != "user@example.test":
+                raise HTTPException(status_code=404, detail="Agent not found")
+            return project
+
+        manager._get_project = get_project
+
+        with patch.object(
+            manager.local_previews,
+            "get_port",
+            return_value=43111,
+        ):
+            self.assertEqual(
+                manager.get_preview_redirect_url("agent-1", "user@example.test"),
+                "/preview/agent-1/",
+            )
+
+        with patch.object(manager.local_previews, "get_port", return_value=None):
+            with self.assertRaises(HTTPException) as error:
+                manager.get_preview_redirect_url("agent-1", "user@example.test")
+        self.assertEqual(error.exception.status_code, 404)
 
     async def test_binary_file_tool_triggers_workspace_checkpoint(self):
         completions = FakeCompletions()

@@ -23,7 +23,6 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import APIError
 from mcp.shared.exceptions import McpError
-from vercel.sandbox import SandboxError
 
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
@@ -32,22 +31,15 @@ from agents.context import (
     fit_messages_to_budget,
     truncate_text,
 )
+from agents.browser_service import browser_service
 from agents.planner import AgentPlanner, AgentPlanningError
 from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
 from agents.storage import WorkspaceStorage, WorkspaceStorageError
-from sandbox.config import SandboxConfigurationError
-from sandbox.manager import get_project_sandbox
-from sandbox.workspace import RemoteWorkspace
 from taut_mcp.server.tools.files import resolve_path
 from taut_mcp.server.tools.github import (
     GitHubClient,
     parse_repo_spec,
-)
-from taut_mcp.server.tools.preview import (
-    PreviewLaunchError,
-    start_sandbox_preview,
-    stop_sandbox_preview,
 )
 
 
@@ -67,7 +59,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
 
-# --- Browser agent (QA loop over the PyQt6 preview browser) ---
+# --- Browser agent (QA loop over the shared Chromium preview browser) ---
 # A separate LLM lane with its own system prompt: it drives the running
 # preview with the browser tools, reports the loopholes it finds, and ends
 # with a FIX PROMPT the coding agent can execute. The browser agent never
@@ -85,7 +77,7 @@ _FIX_PROMPT_RE = re.compile(r"(?im)^[^\S\n]*fix\s*prompt\s*:\s*(.+)$")
 def _browser_agent_system_prompt(effort: str, preview_url: str) -> str:
     return (
         "You are TAUT's browser agent, a QA specialist separate from the "
-        "coding agent. You drive a real PyQt6 browser window that is already "
+        "coding agent. You drive a real Chromium browser tab that is already "
         f"showing this project's running preview at {preview_url}. "
         "Your tools: browser_read_elements lists the visible elements with "
         "their CSS selectors, browser_click clicks by selector, browser_fill "
@@ -816,6 +808,10 @@ class AgentManager:
                 "TAUT_WEB_ENABLED": str(web_enabled).lower(),
                 "TAUT_BROWSER_ENABLED": str(browser_preview_url is not None).lower(),
                 "TAUT_BROWSER_PREVIEW_URL": browser_preview_url or "",
+                # The shared Chromium daemon: whenever it is up, the agent
+                # gets the full browser tool set (preview QA plus internet
+                # browsing, search, and Gmail) on this same browser.
+                **browser_service.connection_env(),
                 **(
                     {
                         "TAUT_GITHUB_REPO": github_connection["repo"],
@@ -1542,10 +1538,6 @@ class AgentManager:
         preview = responses.get("preview")
         if (
             preview
-            and not (
-                isinstance(preview, dict)
-                and preview.get("runner") == "vercel"
-            )
             and self.local_previews.get_port(agent_id) is None
         ):
             responses["preview"] = None
@@ -2036,170 +2028,6 @@ class AgentManager:
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(agent_id)).strip("-") or "workspace"
         return f"{safe}-workspace.zip"
 
-    @staticmethod
-    def _uses_isolated_preview_runner():
-        return bool(os.getenv("RENDER"))
-
-    @staticmethod
-    def _sandbox_preview_command(command_args: list[str]):
-        command = list(command_args)
-        executable = command[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
-        if executable.endswith(".exe"):
-            executable = executable[:-4]
-        if (
-            executable in {"python", "python3"}
-            or re.fullmatch(r"python3(?:\.\d+)+", executable)
-        ):
-            command[0] = "python3"
-        return command
-
-    @staticmethod
-    def _isolated_fastapi_install_command(files: set[str], cwd: str):
-        working_directory = posixpath.relpath(cwd, "/workspace")
-        requirement_files = []
-        project_files = []
-        if working_directory != ".":
-            requirement_files.append(
-                posixpath.join(working_directory, "requirements.txt")
-            )
-            project_files.append(
-                posixpath.join(working_directory, "pyproject.toml")
-            )
-        requirement_files.append("requirements.txt")
-        project_files.append("pyproject.toml")
-
-        for path in requirement_files:
-            if path in files:
-                relative_path = posixpath.relpath(path, working_directory)
-                return [
-                    "python3",
-                    "-m",
-                    "pip",
-                    "install",
-                    "-r",
-                    relative_path,
-                ]
-        for path in project_files:
-            if path in files:
-                project_directory = posixpath.dirname(path) or "."
-                install_target = posixpath.relpath(
-                    project_directory,
-                    working_directory,
-                )
-                return [
-                    "python3",
-                    "-m",
-                    "pip",
-                    "install",
-                    install_target,
-                ]
-        return [
-            "python3",
-            "-m",
-            "pip",
-            "install",
-            "fastapi",
-            "uvicorn[standard]",
-        ]
-
-    async def _start_isolated_preview(
-        self,
-        agent_id: str,
-        responses: dict,
-        command_args: list[str],
-        *,
-        install_command: list[str] | None,
-        cwd: str,
-    ):
-        async with self._mcp_session(
-            agent_id,
-            responses,
-            restore_workspace=False,
-        ) as session:
-            files = await self._workspace_contents(session)
-        sandbox_command = self._sandbox_preview_command(command_args)
-        sandbox_install_command = install_command
-        if (
-            sandbox_install_command is None
-            and len(sandbox_command) > 2
-            and sandbox_command[1:3] == ["-m", "uvicorn"]
-        ):
-            sandbox_install_command = self._isolated_fastapi_install_command(
-                set(files),
-                cwd,
-            )
-        try:
-            async with get_project_sandbox(agent_id) as (sandbox, _created):
-                try:
-                    await RemoteWorkspace(sandbox).replace_files(files)
-                    preview = await start_sandbox_preview(
-                        sandbox,
-                        sandbox_command,
-                        cwd=cwd,
-                        install_command=sandbox_install_command,
-                    )
-                    sandbox_url = preview.get("url")
-                    parsed_url = (
-                        urlsplit(sandbox_url)
-                        if isinstance(sandbox_url, str)
-                        else None
-                    )
-                    if (
-                        parsed_url is None
-                        or parsed_url.scheme != "https"
-                        or not parsed_url.hostname
-                        or parsed_url.username
-                        or parsed_url.password
-                    ):
-                        raise AgentWorkflowError(
-                            "Vercel Sandbox returned an invalid preview URL"
-                        )
-                    preview["sandbox_url"] = sandbox_url
-                    preview["url"] = f"/preview/{agent_id}"
-                    preview["runner"] = "vercel"
-                    return preview
-                except BaseException:
-                    await sandbox.stop()
-                    raise
-        except SandboxConfigurationError as exc:
-            raise PreviewUnavailableError(
-                f"Vercel Sandbox credentials are not configured: {exc}"
-            ) from exc
-        except PreviewLaunchError as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox preview could not start: {exc}"
-            ) from exc
-        except SandboxError as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox rejected the preview request: {exc}"
-            ) from exc
-        except RuntimeError as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox request failed: {exc}"
-            ) from exc
-        except ValueError as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox workspace is invalid: {exc}"
-            ) from exc
-
-    async def _stop_isolated_preview(self, agent_id: str, preview: dict):
-        try:
-            async with get_project_sandbox(agent_id) as (sandbox, _created):
-                await stop_sandbox_preview(sandbox, preview)
-                await sandbox.stop()
-        except (
-            SandboxConfigurationError,
-            PreviewLaunchError,
-            SandboxError,
-        ) as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox preview could not stop: {exc}"
-            ) from exc
-        except RuntimeError as exc:
-            raise AgentWorkflowError(
-                f"Vercel Sandbox request failed while stopping: {exc}"
-            ) from exc
-
     async def ensure_preview(self, agent_id: str, email: str):
         async with self._agent_lock(agent_id):
             project = self._get_project(agent_id, email)
@@ -2207,13 +2035,7 @@ class AgentManager:
             responses = self._load_responses(project)
             preview_state = responses.get("preview")
             if preview_state:
-                if (
-                    (
-                        isinstance(preview_state, dict)
-                        and preview_state.get("runner") == "vercel"
-                    )
-                    or self.local_previews.get_port(agent_id) is not None
-                ):
+                if self.local_previews.get_port(agent_id) is not None:
                     return preview_state
                 responses["preview"] = None
                 self._append_event(responses, "preview_stopped", {})
@@ -2243,25 +2065,12 @@ class AgentManager:
             )
 
     def get_preview_redirect_url(self, agent_id: str, email: str):
+        """The proxy URL that serves this agent's live preview."""
         project = self._get_project(agent_id, email)
         preview = self._load_responses(project).get("preview")
-        if not isinstance(preview, dict) or preview.get("runner") != "vercel":
+        if not isinstance(preview, dict) or self.local_previews.get_port(agent_id) is None:
             raise HTTPException(status_code=404, detail="Preview not found")
-        sandbox_url = preview.get("sandbox_url")
-        parsed_url = (
-            urlsplit(sandbox_url)
-            if isinstance(sandbox_url, str)
-            else None
-        )
-        if (
-            parsed_url is None
-            or parsed_url.scheme != "https"
-            or not parsed_url.hostname
-            or parsed_url.username
-            or parsed_url.password
-        ):
-            raise HTTPException(status_code=404, detail="Preview not found")
-        return sandbox_url
+        return f"/preview/{agent_id}/"
 
     async def _start_preview(
         self,
@@ -2300,27 +2109,22 @@ class AgentManager:
         preview = None
         try:
             await self._restore_local_workspace(agent_id, responses)
-            if self._uses_isolated_preview_runner():
-                preview = await self._start_isolated_preview(
-                    agent_id,
-                    responses,
-                    command_args,
-                    install_command=install_command,
-                    cwd=cwd,
-                )
-            else:
-                preview = await self.local_previews.start(
-                    agent_id,
-                    self._workspace_path(agent_id),
-                    command_args,
-                    install_command=install_command,
-                    cwd=cwd,
-                )
-                preview["runner"] = "local"
+            preview = await self.local_previews.start(
+                agent_id,
+                self._workspace_path(agent_id),
+                command_args,
+                install_command=install_command,
+                cwd=cwd,
+            )
+            preview["runner"] = "local"
+            # Serve the preview through TAUT's own domain (works on any
+            # host, including cloud deploys) instead of exposing the
+            # localhost port.
+            preview["local_url"] = preview["url"]
+            preview["url"] = f"/preview/{agent_id}/"
             responses["preview"] = preview
             self._append_event(responses, "preview_started", preview)
-            if preview.get("runner") == "vercel":
-                self._mark_preview_activity(agent_id, email)
+            await self._open_preview_in_browser(agent_id, preview)
             try:
                 self._save_state(agent_id, email, todos, responses)
             except Exception:
@@ -2342,20 +2146,35 @@ class AgentManager:
         return preview
 
     async def _stop_preview_runtime(self, agent_id: str, preview: dict):
-        if preview.get("runner") == "vercel":
-            await self._stop_isolated_preview(agent_id, preview)
-            return True
         return await self.local_previews.stop(agent_id)
+
+    async def _open_preview_in_browser(self, agent_id: str, preview: dict):
+        """Open (or reuse) the preview tab in the shared Chromium browser.
+
+        Best effort: the preview works without the browser, and a daemon
+        that is down or not yet started never blocks a preview start.
+        """
+        local_url = self.local_previews.get_local_url(agent_id) or preview.get(
+            "local_url"
+        )
+        if not local_url:
+            return
+        try:
+            if not await browser_service.ensure_started():
+                return
+            await browser_service.open_preview(agent_id, local_url)
+        except Exception:
+            logger.warning(
+                "Could not open the preview browser tab for agent %s",
+                agent_id,
+                exc_info=True,
+            )
 
     async def stop_preview(self, agent_id: str, email: str):
         async with self._agent_lock(agent_id):
             return await self._stop_preview(agent_id, email)
 
     async def preview_activity(self, agent_id: str, email: str):
-        project = self._get_project(agent_id, email)
-        preview = self._load_responses(project).get("preview")
-        if isinstance(preview, dict) and preview.get("runner") == "vercel":
-            self._mark_preview_activity(agent_id, email)
         return {"ok": True}
 
     def _mark_preview_activity(self, agent_id: str, email: str):
@@ -2451,7 +2270,7 @@ class AgentManager:
             "id": str(uuid4()),
             "title": "Checking the project in the browser",
             "instructions": (
-                f"Use the PyQt6 browser MCP tools to inspect the running project at "
+                f"Use the Chromium browser MCP tools to inspect the running project at "
                 f"{self.local_previews.get_local_url(agent_id) or preview['url']}. "
                 "Check the rendered page, relevant interactions, "
                 "and browser console errors requested by the user. Navigate only "
@@ -2494,7 +2313,9 @@ class AgentManager:
         async with self._mcp_session(
             agent_id,
             responses,
-            browser_preview_url=preview["url"],
+            # The daemon lives on the backend host, so it reaches the
+            # preview through its loopback URL, not the public proxy path.
+            browser_preview_url=preview.get("local_url") or preview["url"],
         ) as session:
             tools_response = await session.list_tools()
             agent_tools = [
@@ -2621,7 +2442,7 @@ class AgentManager:
         """Run the QA browser agent against the agent's live preview.
 
         A separate LLM lane from the coding agent: the system prompt turns
-        the model into an observer that drives the PyQt6 preview browser
+        the model into an observer that drives the Chromium preview browser
         (read elements, click, fill, scroll, console errors, screenshots),
         reports the loopholes it finds, and ends with a FIX PROMPT the
         coding agent can execute. Conversation history is saved per agent.
@@ -2649,7 +2470,7 @@ class AgentManager:
 
             await emit({
                 "type": "status",
-                "text": "Starting the PyQt6 browser agent on the preview...",
+                "text": "Starting the Chromium browser agent on the preview...",
             })
             await emit({
                 "type": "browser_agent_started",
@@ -2660,7 +2481,7 @@ class AgentManager:
             async with self._mcp_session(
                 agent_id,
                 responses,
-                browser_preview_url=preview["url"],
+                browser_preview_url=preview.get("local_url") or preview["url"],
             ) as session:
                 tools_response = await session.list_tools()
                 # The browser agent observes only: every other MCP tool
@@ -2688,7 +2509,7 @@ class AgentManager:
                         "role": "system",
                         "content": _browser_agent_system_prompt(
                             effort,
-                            preview["url"],
+                            preview.get("local_url") or preview["url"],
                         ),
                     },
                     *conversation[-BROWSER_AGENT_MAX_HISTORY:],
@@ -3468,15 +3289,7 @@ class AgentManager:
             else:
                 result["preview"] = None
 
-            if browser_check_requested and self._uses_isolated_preview_runner():
-                await emit_event({
-                    "type": "status",
-                    "text": (
-                        "The preview is running in Vercel Sandbox. Automated "
-                        "PyQt browser checks are available only on a local desktop."
-                    ),
-                })
-            elif browser_check_requested:
+            if browser_check_requested:
                 preview = result.get("preview")
                 if preview:
                     await emit_event({

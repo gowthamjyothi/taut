@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: starter
     numInstances: 1
-    buildCommand: pip install .
+    buildCommand: pip install . && playwright install chromium
     startCommand: cd backend && uvicorn app.server:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /ping
     envVars:
@@ -26,9 +26,5 @@ services:
         sync: false
       - key: github_secret
         sync: false
-      - key: VERCEL_TOKEN
-        sync: false
-      - key: VERCEL_TEAM_ID
-        sync: false
-      - key: VERCEL_PROJECT_ID
+      - key: TAUT_BROWSER_PROFILE_DIR
         sync: false

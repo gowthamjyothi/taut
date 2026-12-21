@@ -1,0 +1,243 @@
+"""Backend owner of the browser daemon process.
+
+The FastAPI app starts one daemon at boot (fail-soft: taut keeps working
+without the browser if Chromium cannot launch). The service exposes:
+
+* ``call(action, **arguments)`` — control the browser (used by routes and
+  by the manager to auto-open previews),
+* ``stream_events()`` — an async generator of SSE events proxied from the
+  daemon (used by the live view route),
+* ``connection_env()`` — env vars handed to the per-run MCP subprocess so
+  agent browser tools talk to this same long-lived browser.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+class BrowserServiceError(RuntimeError):
+    pass
+
+
+class BrowserService:
+    def __init__(self):
+        self._process: subprocess.Popen | None = None
+        self._client: httpx.AsyncClient | None = None
+        self.port: int | None = None
+        self.token: str | None = None
+        self._starting: asyncio.Lock = asyncio.Lock()
+
+    # --- lifecycle ---------------------------------------------------------
+
+    async def start(self):
+        async with self._starting:
+            if self.is_running:
+                return True
+            await self._stop_process()
+            self.port = self._free_port()
+            self.token = secrets.token_urlsafe(32)
+            profile_dir = os.getenv(
+                "TAUT_BROWSER_PROFILE_DIR", str(BACKEND_DIR / "browser_profile")
+            )
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key.casefold()
+                in {
+                    "appdata",
+                    "home",
+                    "localappdata",
+                    "path",
+                    "playwright_browsers_path",
+                    "systemroot",
+                    "temp",
+                    "tmp",
+                    "userprofile",
+                }
+            }
+            env.update(
+                {
+                    "TAUT_BROWSER_CONTROL_PORT": str(self.port),
+                    "TAUT_BROWSER_CONTROL_TOKEN": self.token,
+                    "TAUT_BROWSER_PROFILE_DIR": profile_dir,
+                    "TAUT_BROWSER_VIEWPORT_W": os.getenv(
+                        "TAUT_BROWSER_VIEWPORT_W", "1280"
+                    ),
+                    "TAUT_BROWSER_VIEWPORT_H": os.getenv(
+                        "TAUT_BROWSER_VIEWPORT_H", "800"
+                    ),
+                }
+            )
+            self._process = subprocess.Popen(
+                [sys.executable, "-m", "browser_daemon"],
+                cwd=str(BACKEND_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            self._client = httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{self.port}",
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=httpx.Timeout(60.0, connect=3.0),
+            )
+            try:
+                await self._wait_until_ready()
+            except (BrowserServiceError, OSError, httpx.HTTPError):
+                await self.stop()
+                return False
+            return True
+
+    async def ensure_started(self):
+        if not self.is_running:
+            return await self.start()
+        return True
+
+    async def _wait_until_ready(self):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                details = b""
+                if self._process.stderr:
+                    details = await asyncio.to_thread(
+                        self._process.stderr.read
+                    )
+                message = details.decode("utf-8", errors="replace").strip()
+                raise BrowserServiceError(
+                    "Browser daemon failed to start"
+                    + (f": {message[-1500:]}" if message else "")
+                )
+            try:
+                response = await self._client.get("/health")
+                if response.status_code == 200:
+                    return
+            except httpx.HTTPError:
+                await asyncio.sleep(0.3)
+        raise BrowserServiceError("Timed out waiting for the browser daemon")
+
+    @staticmethod
+    def _free_port() -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    @property
+    def is_running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    async def _stop_process(self):
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        if process.poll() is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(process.wait), timeout=5
+                )
+            except asyncio.TimeoutError:
+                process.kill()
+                await asyncio.to_thread(process.wait)
+        if process.stderr:
+            process.stderr.close()
+
+    async def stop(self):
+        async with self._starting:
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
+            await self._stop_process()
+
+    # --- API ---------------------------------------------------------------
+
+    async def call(self, action: str, **arguments):
+        if self._client is None or not self.is_running:
+            raise BrowserServiceError("The browser daemon is not running")
+        tab_id = arguments.pop("tab_id", None)
+        payload = {"action": action, "arguments": arguments}
+        if tab_id is not None:
+            payload["tab_id"] = tab_id
+        try:
+            response = await self._client.post("/action", json=payload)
+        except httpx.HTTPError as exc:
+            raise BrowserServiceError(f"Browser daemon request failed: {exc}") from exc
+        if response.status_code != 200:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            raise BrowserServiceError(f"Browser action failed: {detail}")
+        return response.json()
+
+    async def open_preview(self, agent_id: str, url: str):
+        """Open (or reuse) the tab that mirrors an agent's live preview."""
+        label = f"preview:{agent_id}"
+        try:
+            tabs = (await self.call("list_tabs")).get("tabs", [])
+            for tab in tabs:
+                if tab.get("label") == label:
+                    await self.call("navigate", url=url, tab_id=tab["tab_id"])
+                    await self.call("switch_tab", tab_id=tab["tab_id"])
+                    return tab
+            return await self.call(
+                "open_tab", url=url, label=label, allow_private=True
+            )
+        except BrowserServiceError as exc:
+            raise BrowserServiceError(str(exc)) from exc
+
+    async def control(self, payload: dict):
+        if self._client is None or not self.is_running:
+            raise BrowserServiceError("The browser daemon is not running")
+        try:
+            response = await self._client.post("/control", json=payload)
+        except httpx.HTTPError as exc:
+            raise BrowserServiceError(f"Browser control failed: {exc}") from exc
+        if response.status_code != 200:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            raise BrowserServiceError(f"Browser control failed: {detail}")
+        return response.json()
+
+    async def stream_events(self):
+        """Yield daemon SSE events as parsed dicts (heartbeats skipped)."""
+        if self._client is None or not self.is_running:
+            raise BrowserServiceError("The browser daemon is not running")
+        async with self._client.stream("GET", "/screencast", timeout=None) as response:
+            if response.status_code != 200:
+                raise BrowserServiceError("The browser screencast is unavailable")
+            event = ""
+            async for line in response.aiter_lines():
+                if line.startswith("data: "):
+                    event = line[6:]
+                elif not line.strip() and event:
+                    import json
+
+                    yield json.loads(event)
+                    event = ""
+
+    def connection_env(self) -> dict:
+        """Env vars for the per-run MCP subprocess browser tools."""
+        if not self.is_running or not self.port or not self.token:
+            return {}
+        return {
+            "TAUT_BROWSER_DAEMON_URL": f"http://127.0.0.1:{self.port}",
+            "TAUT_BROWSER_DAEMON_TOKEN": self.token,
+        }
+
+
+browser_service = BrowserService()

@@ -11,7 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 import httpx
 from pydantic import BaseModel
-import os 
+import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 from fastapi.responses import (
@@ -41,6 +42,7 @@ from agents.manager import (
     BROWSER_AGENT_SCAN_PROMPT,
     PreviewUnavailableError,
 )
+from agents.browser_service import BrowserServiceError, browser_service
 from agents.context import AGENT_CONTEXT_WINDOW_TOKENS
 from agents.storage import WorkspaceStorageError
 from app import github_app
@@ -676,6 +678,31 @@ async def sweep_stale_local_workspaces():
     Supabase on each agent's next run.
     """
     agent_manager.sweep_local_workspaces()
+
+
+@app.on_event("startup")
+async def start_chromium_browser_daemon():
+    """Start the shared headless Chromium browser (fail-soft).
+
+    The browser backs the agent's browser tools, the QA lane, and the
+    live Browser view. When Chromium cannot launch (for example a host
+    without the Playwright browser installed) TAUT keeps working: the
+    preview proxy and everything else stays up, only browser features
+    are reported as unavailable.
+    """
+    started = await browser_service.start()
+    if not started:
+        print(
+            "[TAUT] Chromium browser daemon could not start; "
+            "browser features are disabled",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+@app.on_event("shutdown")
+async def stop_chromium_browser_daemon():
+    await browser_service.stop()
 
 
 def agent_event_stream(run_operation):
@@ -1601,6 +1628,213 @@ async def open_agent_preview(agent_id: str, request: Request):
         status_code=307,
         headers={"Cache-Control": "no-store"},
     )
+
+
+_PREVIEW_REQUEST_HEADER_BLOCKLIST = {
+    "host",
+    "cookie",
+    "authorization",
+    "content-length",
+    "connection",
+    "accept-encoding",
+    "x-forwarded-host",
+    "x-forwarded-port",
+    "x-forwarded-proto",
+}
+_PREVIEW_RESPONSE_HEADER_BLOCKLIST = {
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+    "x-frame-options",
+    "content-security-policy",
+    "strict-transport-security",
+}
+
+
+@app.api_route(
+    "/preview/{agent_id}/{file_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+async def proxy_agent_preview(agent_id: str, file_path: str, request: Request):
+    """Serve an agent's local preview through TAUT's own domain.
+
+    The preview process listens on a loopback port the user's browser
+    cannot reach; this reverse proxy publishes it under
+    ``/preview/{agent_id}/`` so the same URL works locally and on cloud
+    hosts. Redirects back into the preview are rewritten to the proxy
+    prefix, frame-blocking headers are dropped so the UI iframe works,
+    and Set-Cookie paths are scoped to the prefix.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    agent_manager.get_preview_redirect_url(agent_id, email)
+    port = agent_manager.local_previews.get_port(agent_id)
+    if port is None:
+        raise HTTPException(status_code=404, detail="Preview is not running")
+
+    upstream_url = f"http://127.0.0.1:{port}/{file_path}"
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in _PREVIEW_REQUEST_HEADER_BLOCKLIST
+    }
+    body = await request.body()
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=5.0),
+            follow_redirects=False,
+        ) as client:
+            upstream = await client.request(
+                request.method,
+                upstream_url,
+                params=dict(request.query_params),
+                headers=headers,
+                content=body if body else None,
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Preview is not reachable") from exc
+
+    response_headers = {
+        key: value
+        for key, value in upstream.headers.items()
+        if key.lower() not in _PREVIEW_RESPONSE_HEADER_BLOCKLIST
+    }
+    local_origin = f"http://127.0.0.1:{port}"
+    location = response_headers.get("location")
+    if location:
+        if location.startswith(local_origin):
+            response_headers["location"] = location.replace(
+                local_origin, f"/preview/{agent_id}", 1
+            )
+        elif location.startswith("/"):
+            response_headers["location"] = f"/preview/{agent_id}{location}"
+    for cookie_key in [k for k in response_headers if k.lower() == "set-cookie"]:
+        value = response_headers.pop(cookie_key)
+        scoped = re.sub(
+            r"(?i)\bpath=/[^;]*",
+            f"Path=/preview/{agent_id}",
+            value,
+        )
+        if "path=" not in value.lower():
+            scoped = f"{scoped}; Path=/preview/{agent_id}"
+        response_headers["set-cookie"] = scoped
+
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        headers=response_headers,
+    )
+
+
+class BrowserControlRequest(BaseModel):
+    kind: str = "click"
+    x: int = 0
+    y: int = 0
+    button: str = "left"
+    key: str = ""
+    text: str = ""
+    dx: int = 0
+    dy: int = 0
+
+
+class BrowserOpenRequest(BaseModel):
+    url: str
+
+
+class BrowserTabsRequest(BaseModel):
+    action: str
+    tab_id: str
+
+
+async def _require_browser_daemon(request: Request):
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not await browser_service.ensure_started():
+        raise HTTPException(status_code=503, detail="The browser is unavailable")
+    return email
+
+
+@app.get("/api/agents/{agent_id}/browser/stream")
+async def stream_agent_browser(agent_id: str, request: Request):
+    """Live view of the shared Chromium browser: SSE frames of the active
+    tab, tab changes, and navigation events — everything the agent (or
+    the user) does in the browser is visible here in real time."""
+    await _require_browser_daemon(request)
+
+    async def event_source():
+        try:
+            async for event in browser_service.stream_events():
+                yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+        except BrowserServiceError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            return
+        except asyncio.CancelledError:
+            raise
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/agents/{agent_id}/browser/control")
+async def control_agent_browser(
+    agent_id: str, req: BrowserControlRequest, request: Request
+):
+    """Drive the browser from the UI: click, double-click, scroll, press
+    keys, or type text into the live view (used to sign into sites like
+    Gmail once — the session persists in the browser profile)."""
+    await _require_browser_daemon(request)
+    try:
+        return await browser_service.control(req.model_dump())
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/agents/{agent_id}/browser/open")
+async def open_url_in_agent_browser(
+    agent_id: str, req: BrowserOpenRequest, request: Request
+):
+    """Open a public URL in a new browser tab from the UI."""
+    await _require_browser_daemon(request)
+    from taut_mcp.server.tools.browser import _is_public_http_url
+
+    if not _is_public_http_url(req.url):
+        raise HTTPException(status_code=400, detail="Only public http/https URLs can be opened")
+    try:
+        return await browser_service.call("open_tab", url=req.url)
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/agents/{agent_id}/browser/tabs")
+async def list_agent_browser_tabs(agent_id: str, request: Request):
+    await _require_browser_daemon(request)
+    try:
+        return await browser_service.call("list_tabs")
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/agents/{agent_id}/browser/tabs")
+async def manage_agent_browser_tabs(
+    agent_id: str, req: BrowserTabsRequest, request: Request
+):
+    """Switch the live view to another tab, or close one."""
+    await _require_browser_daemon(request)
+    if req.action not in {"switch", "close"}:
+        raise HTTPException(status_code=400, detail="The action must be 'switch' or 'close'")
+    if not re.fullmatch(r"tab-\d+", req.tab_id or ""):
+        raise HTTPException(status_code=400, detail="A tab id like 'tab-3' is required")
+    try:
+        return await browser_service.call(f"{req.action}_tab", tab_id=req.tab_id)
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/api/github")
 async def github_login():

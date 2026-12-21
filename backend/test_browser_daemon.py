@@ -1,0 +1,419 @@
+"""Tests for the shared Chromium browser daemon.
+
+Three layers:
+
+* Engine units that need no browser: URL guards, the Bing/DDG result
+  parsers (including Bing redirect unwrapping), and read/inspect caps.
+* Control API behavior against a fake engine: bearer-token auth,
+  action dispatch, unknown actions, and screencast snapshot events.
+* Preview-proxy routing through the FastAPI app with a patched agent
+  manager: header hygiene, redirect and Set-Cookie rewriting.
+
+The real Chromium launch is covered by the live smoke test
+(scripts/test_daemon_live.py), not by this suite.
+"""
+
+import asyncio
+import base64
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from browser_daemon.engine import (  # noqa: E402
+    BrowserEngine,
+    _collapse,
+    _is_http_url,
+    _is_public_http_url,
+    MAX_PAGE_CHARS,
+)
+from browser_daemon.api import create_app  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+TOKEN = "test-daemon-token"
+
+
+class _FakeCDPSession:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, method, params=None):
+        self.sent.append((method, params))
+
+    async def detach(self):
+        pass
+
+
+class UrlGuardTests(unittest.TestCase):
+    def test_public_urls(self):
+        self.assertTrue(_is_public_http_url("https://example.com/page"))
+        self.assertTrue(_is_public_http_url("http://example.com"))
+        self.assertFalse(_is_public_http_url("http://127.0.0.1:8000"))
+        self.assertFalse(_is_public_http_url("http://localhost:3000"))
+        self.assertFalse(_is_public_http_url("http://192.168.1.4/admin"))
+        self.assertFalse(_is_public_http_url("http://10.0.0.1"))
+        self.assertFalse(_is_public_http_url("file:///etc/passwd"))
+        self.assertFalse(_is_public_http_url("javascript:alert(1)"))
+        self.assertFalse(_is_public_http_url("ftp://example.com"))
+        self.assertFalse(_is_public_http_url("not a url"))
+
+    def test_any_http_url_allows_loopback(self):
+        self.assertTrue(_is_http_url("http://127.0.0.1:8000"))
+        self.assertFalse(_is_http_url("file:///etc/passwd"))
+
+
+class ParserTests(unittest.TestCase):
+    def test_bing_unwrap_decodes_redirect_target(self):
+        encoded = base64.b64encode(b"https://example.com/path").decode()
+        url = f"https://www.bing.com/ck/a?!&&p=abc&u=a1{encoded}&ptn=3"
+        self.assertEqual(
+            BrowserEngine._bing_unwrap(url), "https://example.com/path"
+        )
+
+    def test_bing_unwrap_keeps_plain_urls(self):
+        self.assertEqual(
+            BrowserEngine._bing_unwrap("https://example.com/x"),
+            "https://example.com/x",
+        )
+
+    def test_parse_bing_extracts_results(self):
+        target = base64.b64encode(b"https://example.com/path").decode()
+        html = f"""
+        <li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1{target}">Example &amp; Title</a></h2><p>a &amp; snippet</p></li>
+        <li class="b_algo"><h2><a href="https://docs.python.org/3/library/asyncio.html">asyncio docs</a></h2><p>event loop</p></li>
+        """
+        results = BrowserEngine._parse_bing(html)
+        self.assertEqual(results[0]["url"], "https://example.com/path")
+        self.assertEqual(results[0]["title"], "Example & Title")
+        self.assertEqual(results[0]["snippet"], "a & snippet")
+        self.assertEqual(
+            results[1]["url"], "https://docs.python.org/3/library/asyncio.html"
+        )
+
+    def test_parse_ddg_lite_extracts_results(self):
+        html = """
+        <a class="result-link" href="https://example.com/a">Result A</a>
+        <td class="result-snippet">Snippet A</td>
+        <a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fb&amp;rut=x">Result B</a>
+        <td class="result-snippet">Snippet B</td>
+        """
+        results = BrowserEngine._parse_ddg_lite(html)
+        self.assertEqual(results[0]["url"], "https://example.com/a")
+        self.assertEqual(results[1]["url"], "https://example.com/b")
+        self.assertEqual(results[1]["snippet"], "Snippet B")
+
+    def test_read_page_caps_text(self):
+        engine = BrowserEngine("/tmp/nonexistent-profile-test")
+        long_text = "word " * 10_000
+        page = SimpleNamespace(
+            url="https://example.com/long",
+            title=AsyncMock(return_value="Long"),
+        )
+        page.evaluate = AsyncMock(return_value=long_text)
+
+        async def run():
+            engine._tabs["tab-1"] = SimpleNamespace(
+                id="tab-1", page=page, label="browse", title="",
+                cdp=None, console=[], screencasting=False,
+            )
+            engine._order = ["tab-1"]
+            engine._active = "tab-1"
+            engine._refresh_title = AsyncMock()
+            return await engine.read_page()
+
+        result = asyncio.run(run())
+        self.assertLessEqual(len(result["text"]), MAX_PAGE_CHARS)
+        self.assertTrue(result["truncated"])
+        self.assertGreater(result["length"], MAX_PAGE_CHARS)
+
+    def test_read_page_caps_max_chars_bounds(self):
+        engine = BrowserEngine("/tmp/nonexistent-profile-test")
+        page = SimpleNamespace(
+            url="https://example.com", title=AsyncMock(return_value="x")
+        )
+        page.evaluate = AsyncMock(return_value="word " * 1200)
+
+        async def run(max_chars):
+            engine._tabs["tab-1"] = SimpleNamespace(
+                id="tab-1", page=page, label="browse", title="",
+                cdp=None, console=[], screencasting=False,
+            )
+            engine._order = ["tab-1"]
+            engine._active = "tab-1"
+            engine._refresh_title = AsyncMock()
+            return await engine.read_page(max_chars=max_chars)
+
+        # Asking for a huge budget clamps at MAX_PAGE_CHARS.
+        result = asyncio.run(run(999_999))
+        self.assertEqual(len(result["text"]), MAX_PAGE_CHARS)
+        # Asking for a tiny budget clamps at the 500-character floor.
+        result = asyncio.run(run(1))
+        self.assertEqual(len(result["text"]), 500)
+
+
+class DaemonApiTests(unittest.IsolatedAsyncioTestCase):
+    def _client(self, engine):
+        import browser_daemon.api as api_module
+
+        api_module.TOKEN = TOKEN
+        if not hasattr(engine, "start"):
+            engine.start = AsyncMock()
+        if not hasattr(engine, "stop"):
+            engine.stop = AsyncMock()
+        if not hasattr(engine, "profile_dir"):
+            engine.profile_dir = "/tmp/taut-daemon-test-profile"
+        app = create_app(engine)
+        return TestClient(app)
+
+    def test_health_and_auth(self):
+        engine = SimpleNamespace(
+            health=AsyncMock(
+                return_value={"ok": True, "uptime": 1.0, "tabs": 0, "viewport": [1280, 800]}
+            ),
+            list_tabs=AsyncMock(return_value={"tabs": []}),
+        )
+        with self._client(engine) as client:
+            self.assertEqual(client.get("/health").status_code, 200)
+            self.assertEqual(
+                client.post(
+                    "/action", json={"action": "list_tabs"}
+                ).status_code,
+                401,
+            )
+            self.assertEqual(
+                client.post(
+                    "/action",
+                    json={"action": "list_tabs"},
+                    headers={"Authorization": f"Bearer {TOKEN}"},
+                ).status_code,
+                200,
+            )
+
+    def test_action_dispatch_and_unknown_action(self):
+        engine = SimpleNamespace(
+            health=AsyncMock(return_value={"ok": True}),
+            list_tabs=AsyncMock(return_value={"tabs": []}),
+        )
+        with self._client(engine) as client:
+            response = client.post(
+                "/action",
+                json={"action": "list_tabs"},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual(response.json(), {"tabs": []})
+            engine.list_tabs.assert_awaited_once_with()
+
+            missing = client.post(
+                "/action",
+                json={"action": "does_not_exist"},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual(missing.status_code, 400)
+
+            private = client.post(
+                "/action",
+                json={"action": "_secret"},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            self.assertEqual(private.status_code, 400)
+
+    def test_action_forwards_tab_id(self):
+        engine = SimpleNamespace(
+            health=AsyncMock(return_value={"ok": True}),
+            inspect=AsyncMock(return_value={"url": "https://example.com"}),
+        )
+        with self._client(engine) as client:
+            client.post(
+                "/action",
+                json={"action": "inspect", "tab_id": "tab-3"},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            engine.inspect.assert_awaited_once_with(tab_id="tab-3")
+
+    def test_control_routes_to_engine_input(self):
+        engine = SimpleNamespace(
+            health=AsyncMock(return_value={"ok": True}),
+            input_mouse=AsyncMock(return_value={"ok": True}),
+            scroll=AsyncMock(return_value={"scrolled": (0, 100)}),
+            input_key=AsyncMock(return_value={"ok": True}),
+        )
+        with self._client(engine) as client:
+            headers = {"Authorization": f"Bearer {TOKEN}"}
+            client.post(
+                "/control", json={"kind": "click", "x": 10, "y": 20}, headers=headers
+            )
+            engine.input_mouse.assert_awaited_once_with(
+                kind="click", x=10, y=20, button="left"
+            )
+            client.post("/control", json={"kind": "scroll", "dy": 100}, headers=headers)
+            engine.scroll.assert_awaited_once_with(dx=0, dy=100)
+            client.post(
+                "/control", json={"kind": "type", "text": "hello"}, headers=headers
+            )
+            engine.input_key.assert_awaited_once_with(text="hello")
+            self.assertEqual(
+                client.post(
+                    "/control", json={"kind": "explode"}, headers=headers
+                ).status_code,
+                400,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class PreviewProxyRouteTests(unittest.IsolatedAsyncioTestCase):
+    """The /preview/{agent_id}/{path} reverse proxy: header hygiene,
+    redirect rewriting, and cookie scoping — with a real loopback
+    upstream and a patched agent manager."""
+
+    @staticmethod
+    def _free_port():
+        import socket
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def _start_upstream(self, port):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", f"http://127.0.0.1:{port}/target"
+                    )
+                    self.end_headers()
+                    return
+                body = b"<html><body>preview page</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Set-Cookie", "preview_session=abc; Path=/")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                payload = self.rfile.read(length)
+                body = json.dumps({"echo": payload.decode()}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        return server
+
+    @staticmethod
+    def _fake_request(email="user@example.test", method="GET", body=b""):
+        class Headers(dict):
+            def items(self):
+                return super().items()
+
+        return SimpleNamespace(
+            session={"email": email} if email else {},
+            method=method,
+            headers=Headers({"host": "taut.example.test", "x-custom": "1"}),
+            query_params={},
+            body=AsyncMock(return_value=body),
+        )
+
+    async def test_requires_authentication(self):
+        from app import server as server_module
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as error:
+            await server_module.proxy_agent_preview(
+                "agent-1", "", self._fake_request(email=None)
+            )
+        self.assertEqual(error.exception.status_code, 401)
+
+    async def test_404_when_preview_not_running(self):
+        from app import server as server_module
+        from fastapi import HTTPException
+
+        fake_manager = SimpleNamespace(
+            get_preview_redirect_url=lambda *_args: "/preview/agent-1/",
+            local_previews=SimpleNamespace(get_port=lambda *_args: None),
+        )
+        with patch.object(server_module, "agent_manager", fake_manager):
+            with self.assertRaises(HTTPException) as error:
+                await server_module.proxy_agent_preview(
+                    "agent-1", "", self._fake_request()
+                )
+        self.assertEqual(error.exception.status_code, 404)
+
+    async def test_proxies_pages_and_rewrites_security_headers(self):
+        from app import server as server_module
+
+        port = self._free_port()
+        self._start_upstream(port)
+        fake_manager = SimpleNamespace(
+            get_preview_redirect_url=lambda *_args: "/preview/agent-1/",
+            local_previews=SimpleNamespace(get_port=lambda *_args: port),
+        )
+        with patch.object(server_module, "agent_manager", fake_manager):
+            response = await server_module.proxy_agent_preview(
+                "agent-1", "index.html", self._fake_request()
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"preview page", response.body)
+        self.assertNotIn("x-frame-options", response.headers)
+        self.assertIn("Path=/preview/agent-1", response.headers.get("set-cookie", ""))
+
+    async def test_rewrites_upstream_redirects_to_proxy_prefix(self):
+        from app import server as server_module
+
+        port = self._free_port()
+        self._start_upstream(port)
+        fake_manager = SimpleNamespace(
+            get_preview_redirect_url=lambda *_args: "/preview/agent-1/",
+            local_previews=SimpleNamespace(get_port=lambda *_args: port),
+        )
+        with patch.object(server_module, "agent_manager", fake_manager):
+            response = await server_module.proxy_agent_preview(
+                "agent-1", "redirect", self._fake_request()
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers.get("location"), "/preview/agent-1/target"
+        )
+
+    async def test_forwards_post_bodies(self):
+        from app import server as server_module
+
+        port = self._free_port()
+        self._start_upstream(port)
+        fake_manager = SimpleNamespace(
+            get_preview_redirect_url=lambda *_args: "/preview/agent-1/",
+            local_previews=SimpleNamespace(get_port=lambda *_args: port),
+        )
+        with patch.object(server_module, "agent_manager", fake_manager):
+            response = await server_module.proxy_agent_preview(
+                "agent-1",
+                "api/echo",
+                self._fake_request(method="POST", body=b'{"hello": "world"}'),
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            json.loads(response.body), {"echo": '{"hello": "world"}'}
+        )

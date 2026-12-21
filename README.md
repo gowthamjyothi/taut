@@ -214,10 +214,39 @@ the persisted plan statuses, blockers, completed-task outputs, and original
 request to the agent context; this memory is derived from the agent's saved
 state and does not need to be pasted manually.
 
-Vercel Sandbox support remains in the repository as a backup, but the default
-agent execution, file tools, and previews do not use it. Local previews execute
-project commands with the backend user's operating-system permissions; only
-run workspaces and dependency scripts you trust.
+Vercel Sandbox support has been removed. All previews — local and cloud —
+now run with the backend user's operating-system permissions and are
+served through TAUT's own domain via the authenticated
+`/preview/{agent_id}/` reverse proxy; only run workspaces and dependency
+scripts you trust.
+
+## The shared Chromium browser
+
+TAUT runs one long-lived headless Chromium (Playwright) owned by the
+backend. It is free, needs no Vercel tokens, and works on any host —
+including Render — because it needs no display.
+
+* **Agent browser tools** — whenever the daemon is up, every agent run
+  gets the browser tool set: `browser_open` (any public URL, like a real
+  browser), `browser_search` (search the web in a live tab),
+  `browser_read_page` (condensed page text), tabs, click, fill, scroll,
+  console errors, and Gmail (`browser_gmail_status`, `browser_gmail_send`).
+* **Live view** — the Browser tab in the agent window streams the active
+  tab as live frames (CDP screencast over SSE): the user sees everything
+  the agent does, and can click, scroll, and type into the view to take
+  over — for example to sign into Gmail once. The persistent browser
+  profile keeps that login for the agent's later `browser_gmail_send`.
+* **Token discipline** — every tool response is capped: 40 elements per
+  read, 4,000 characters per page read, 8 search results, 20 console
+  errors; screenshots are saved as workspace files instead of base64 in
+  the model context.
+* **Auto-open previews** — when a preview starts it opens automatically
+  in a Chromium tab, so the agent always has it and the user always sees
+  it.
+
+Local previews execute project commands with the backend user's
+operating-system permissions; only run workspaces and dependency scripts
+you trust.
 
 LLM requests use the same `base_url` and `LLM_MODEL` with round-robin key
 selection across configured `api_key`, legacy `api_key1`, and `api_key2`
@@ -265,24 +294,20 @@ context budget applies to every request regardless of which provider or key
 served it.
 
 To let an agent inspect, click, and check console errors in a running preview,
-install the optional local PyQt6 WebEngine companion:
-
-```powershell
-uv sync --extra browser
-```
-
-Ask the agent to check the app in the browser. The companion is opened only for
-those checks and its navigation is restricted to that project's preview origin.
-It requires the TAUT backend to run on a desktop with a GUI; ordinary preview
-rendering in the web app does not require PyQt6.
+nothing extra is required — the shared Chromium browser daemon starts with the
+backend. Ask the agent to check the app in the browser; its navigation is
+restricted to the preview origin during those checks, while `browser_open`
+and `browser_search` reach the public internet. The daemon needs
+`playwright install chromium` once on the host (Render's build command does
+this automatically).
 
 ## Render deployment and preview safety
 
-`render.yaml` configures the TAUT web service. On Render, project files are
-copied into a per-agent Vercel Sandbox before preview commands run; project
-commands are not launched in the shared TAUT service. The authenticated
-`/preview/{agent_id}` route redirects the Browser tab to the sandbox's HTTPS
-preview URL. Configure
-`VERCEL_TOKEN`, `VERCEL_TEAM_ID`, and `VERCEL_PROJECT_ID` in Render's environment
-settings. Keep these credentials private and rotate them if exposed. Local
-development continues to use loopback previews for trusted workspaces.
+`render.yaml` configures the TAUT web service. Previews run on the
+service's loopback interface and are published through the authenticated
+`/preview/{agent_id}/` reverse proxy — no external sandbox, no Vercel
+tokens. Project commands run with the service's permissions; only deploy
+workspaces you trust. The Chromium browser is installed during the build
+(`playwright install chromium`); point `TAUT_BROWSER_PROFILE_DIR` at a
+persistent disk to keep logins across deploys. Local development uses the
+same loopback previews through the same proxy.

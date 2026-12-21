@@ -14,16 +14,16 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "mcp<2",
     "openai>=3.60.0",
+    "playwright==1.57.0",
     "python-dotenv>=1.2.4",
     "supabase>=2.34.1",
     "uvicorn[standard]>=0.34.0",
-    "vercel-sandbox>=1.0",
 ]
 
 [project.optional-dependencies]
-browser = [
-    "PyQt6>=6.8",
-    "PyQt6-WebEngine>=6.8",
+# Development niceties for running the backend outside the browser flow.
+dev = [
+    "pytest>=8.0",
 ]
 
 [project.scripts]
