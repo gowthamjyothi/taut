@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=6" />
+    <link rel="stylesheet" href="/css/styles.css?v=7" />
 </head>
 <body>
     <header>
@@ -22,16 +22,30 @@
     </header>
 
     <main>
-        <!-- Left 30% Sidebar -->
-        <div class="chat_history">
-            <details class="history-section chat-history-section" open>
-                <summary class="history-heading">Recent Chats</summary>
+        <!-- Left 30% Sidebar, collapsible to a slim rail -->
+        <div class="chat_history" id="chat_history">
+            <button
+                type="button"
+                class="sidebar-toggle"
+                id="sidebar-toggle"
+                onclick="toggleSidebar()"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                aria-controls="chat_history"
+                aria-expanded="true"
+            >&#171;</button>
+            <div class="history-section chat-history-section">
+                <details open>
+                    <summary class="history-heading">Recent Chats</summary>
+                </details>
                 <div class="previous-chats history-list"></div>
-            </details>
-            <details class="history-section agent-history-section" open>
-                <summary class="history-heading">Recent Agents</summary>
+            </div>
+            <div class="history-section agent-history-section">
+                <details open>
+                    <summary class="history-heading">Recent Agents</summary>
+                </details>
                 <div class="previous-agents history-list"></div>
-            </details>
+            </div>
         </div>
 
         <!-- Right 70% Area -->
@@ -2877,6 +2891,20 @@
             }
         }
 
+        // Chat and agent names come from the endpoints as long first
+        // prompts; the sidebar keeps them readable by showing only the
+        // first few words (under four) and the full name on hover.
+        const NAME_WORD_LIMIT = 3;
+
+        function truncateName(name)
+        {
+            const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+            if (words.length <= NAME_WORD_LIMIT) {
+                return words.join(" ");
+            }
+            return words.slice(0, NAME_WORD_LIMIT).join(" ") + "\u2026";
+        }
+
         async function load_chats()
         {
             const chat_tab = document.querySelector(".previous-chats");
@@ -2892,7 +2920,9 @@
             for(let i = 0; i < chat_data.length; i++)
             {
                 const new_element = document.createElement("a");
-                new_element.textContent = chat_data[i].chat_name;
+                const full_name = chat_data[i].chat_name;
+                new_element.textContent = truncateName(full_name);
+                new_element.title = full_name;
                 new_element.dataset.chatId = chat_data[i].chat_id;
                 new_element.onclick = function(){
                     open_chat(chat_data[i].chat_id, new_element);
@@ -2911,13 +2941,48 @@
             const chat_tab = document.querySelector(".previous-agents");
             for (const agent of result.agent_data || []) {
                 const new_element = document.createElement("a");
-                new_element.textContent = agent.agent_name;
+                const full_name = agent.agent_name;
+                new_element.textContent = truncateName(full_name);
+                new_element.title = full_name;
                 new_element.dataset.agentId = agent.agent_id;
                 new_element.onclick = function() {
                     openAgent(agent.agent_id, agent.agent_name, new_element).catch(showAgentError);
                 };
                 chat_tab.append(new_element);
             }
+        }
+
+        // Collapsible sidebar: the history rail shrinks to a slim bar so
+        // the workspace gets the width, and the choice is remembered.
+        const chat_history_sidebar = document.getElementById("chat_history");
+        const sidebar_toggle_btn = document.getElementById("sidebar-toggle");
+        const mobile_sidebar_query = window.matchMedia("(max-width: 700px)");
+
+        function updateSidebarToggleUi()
+        {
+            if (!chat_history_sidebar || !sidebar_toggle_btn) return;
+            const collapsed = chat_history_sidebar.classList.contains("collapsed");
+            if (mobile_sidebar_query.matches) {
+                // The sidebar sits above the workspace on small screens.
+                sidebar_toggle_btn.textContent = collapsed ? "\u25be" : "\u25b4";
+            } else {
+                sidebar_toggle_btn.textContent = collapsed ? "\u00bb" : "\u00ab";
+            }
+            sidebar_toggle_btn.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+            sidebar_toggle_btn.setAttribute("aria-label", sidebar_toggle_btn.title);
+            sidebar_toggle_btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        }
+
+        function toggleSidebar()
+        {
+            if (!chat_history_sidebar) return;
+            const collapsed = chat_history_sidebar.classList.toggle("collapsed");
+            try {
+                window.localStorage.setItem("taut_sidebar_collapsed", collapsed ? "1" : "0");
+            } catch (e) {
+                // Private modes can block storage; the toggle still works.
+            }
+            updateSidebarToggleUi();
         }
 
         async function open_chat(chat_id, clicked_element, updateUrl = true)
@@ -3178,6 +3243,22 @@
         });
 
         agent_name();
+
+        // Restore the sidebar collapse state, then wire the toggle.
+        if (chat_history_sidebar) {
+            try {
+                if (window.localStorage.getItem("taut_sidebar_collapsed") === "1") {
+                    chat_history_sidebar.classList.add("collapsed");
+                }
+            } catch (e) {
+                // Storage can be unavailable; default to the open sidebar.
+            }
+            if (typeof mobile_sidebar_query.addEventListener === "function") {
+                mobile_sidebar_query.addEventListener("change", updateSidebarToggleUi);
+            }
+            updateSidebarToggleUi();
+        }
+
         init().catch(console.error);
 
     </script>

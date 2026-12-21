@@ -97,7 +97,7 @@ main {
     height: calc(100vh - 50px);
 }
 
-/* Left Sidebar: 30% */
+/* Left Sidebar: 30%, collapsible to a slim rail */
 .chat_history {
     width: 30%;
     min-width: 220px;
@@ -107,19 +107,77 @@ main {
     flex-direction: column;
     align-items: stretch;
     border-right: 1px solid #333;
+    overflow: hidden;
+    transition: width 0.25s ease, min-width 0.25s ease, padding 0.25s ease;
 }
 
-/* Separate chat and agent history lists */
+/* Collapsed sidebar: a slim rail holding only the expand button, so the
+   workspace takes nearly the full width. */
+.chat_history.collapsed {
+    width: 46px;
+    min-width: 46px;
+    padding: 10px 4px;
+}
+
+.chat_history.collapsed .history-section {
+    display: none;
+}
+
+/* Collapse/expand button for the sidebar rail. */
+.sidebar-toggle {
+    flex: 0 0 auto;
+    align-self: flex-end;
+    margin: 0 0 10px;
+    width: 30px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: #aaa;
+    border: 1px solid #383838;
+    border-radius: 6px;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+}
+
+.sidebar-toggle:hover,
+.sidebar-toggle:focus-visible {
+    background: #333;
+    color: white;
+    border-color: #555;
+}
+
+.chat_history.collapsed .sidebar-toggle {
+    align-self: center;
+    margin: 0;
+}
+
+/* Separate chat and agent history lists. The list div is the scroll
+   container: Chromium does not run flex or grid layout on a <details>
+   element's children, so the summary sits in its own details and the
+   list is a sibling that fills the rest of the section. */
 .history-section {
     width: 100%;
-    flex-direction: column;
     flex: 1 1 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
 }
 
-.history-section:not([open]) {
+.history-section > details {
+    flex: 0 0 auto;
+}
+
+/* Closing a section hides its list and lets the section shrink back to
+   just the heading. */
+.history-section > details:not([open]) + .history-list {
+    display: none;
+}
+
+.history-section:has(> details:not([open])) {
     flex: 0 0 auto;
 }
 
@@ -146,8 +204,8 @@ main {
     width: 16px;
 }
 
-.history-section:not([open]) > .history-heading::before {
-    content: "▸";
+.history-section > details:not([open]) > .history-heading::before {
+    content: "\25b8";
 }
 
 .agent-history-section .history-heading {
@@ -192,9 +250,10 @@ main {
     color: #fff;
 }
 
-/* Right Workspace: 70% */
+/* Right Workspace: fills whatever width the sidebar leaves */
 .user_chats {
-    width: 70%;
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     background: #212121;
@@ -1209,6 +1268,18 @@ main {
         padding: 8px;
         border-right: 0;
         border-bottom: 1px solid #333;
+        transition: height 0.25s ease, padding 0.25s ease;
+    }
+
+    /* Small screens: the toggle spans the strip and both lists share one
+       bounded row, so each list scrolls inside the sidebar instead of
+       pushing the workspace down. */
+    .sidebar-toggle {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        align-self: start;
+        justify-self: start;
+        margin: 0 0 6px;
     }
 
     .home-screen {
@@ -1223,10 +1294,31 @@ main {
 
     .chat-history-section {
         grid-column: 1;
+        grid-row: 2;
     }
 
     .agent-history-section {
         grid-column: 2;
+        grid-row: 2;
+    }
+
+    /* Collapsed on small screens: only the toggle row stays, so the
+       workspace takes almost the full viewport. */
+    .chat_history.collapsed {
+        width: 100%;
+        min-width: 0;
+        height: auto;
+        min-height: 0;
+        flex: 0 0 auto;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 6px 8px;
+    }
+
+    .chat_history.collapsed .sidebar-toggle {
+        align-self: flex-start;
+        margin: 0;
     }
 
     .history-heading {
