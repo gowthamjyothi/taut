@@ -67,6 +67,77 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 WORKSPACES_DIR = BACKEND_DIR / "workspaces"
 PREVIEW_IDLE_TIMEOUT_SECONDS = 10 * 60
 
+# --- Browser agent (QA loop over the PyQt6 preview browser) ---
+# A separate LLM lane with its own system prompt: it drives the running
+# preview with the browser tools, reports the loopholes it finds, and ends
+# with a FIX PROMPT the coding agent can execute. The browser agent never
+# edits the workspace itself.
+BROWSER_AGENT_SCAN_PROMPT = (
+    "Find the loopholes in this preview. Exercise the page with the browser "
+    "tools: read elements, click the main controls, fill and submit any "
+    "forms, scroll through the whole page, and check the browser console "
+    "errors. Then report what is broken and end with the FIX PROMPT line."
+)
+BROWSER_AGENT_MAX_HISTORY = 12
+_FIX_PROMPT_RE = re.compile(r"(?im)^[^\S\n]*fix\s*prompt\s*:\s*(.+)$")
+
+
+def _browser_agent_system_prompt(effort: str, preview_url: str) -> str:
+    return (
+        "You are TAUT's browser agent, a QA specialist separate from the "
+        "coding agent. You drive a real PyQt6 browser window that is already "
+        f"showing this project's running preview at {preview_url}. "
+        "Your tools: browser_read_elements lists the visible elements with "
+        "their CSS selectors, browser_click clicks by selector, browser_fill "
+        "types into inputs, browser_scroll scrolls by offsets or to the top "
+        "or bottom, browser_navigate moves within the preview origin only, "
+        "browser_inspect reads the page title, URL, and text, "
+        "browser_console_errors returns JavaScript errors, and "
+        "browser_screenshot captures the page. Use them to actually exercise "
+        "the page: never guess how it behaves and never claim a check you "
+        "did not run. You are an observer — do not try to use file tools or "
+        "edit the project; you report findings for the coding agent to fix. "
+        "Your default mission is to find loopholes: broken or dead controls, "
+        "JavaScript console errors, missing or duplicated content, layout "
+        "breakage, unhandled empty or error states, and obvious client-side "
+        "mistakes visible in the page. Explore systematically: read the "
+        "elements, click through the main flows, fill and submit forms, "
+        "scroll the whole page, then read the console errors. "
+        "When you finish, answer with: (1) two to four sentences on what you "
+        "checked and the overall verdict; (2) a numbered list of concrete "
+        "issues with evidence such as the selector, console error, or "
+        "observed behavior; (3) a final line that starts exactly with "
+        "FIX PROMPT: followed by one self-contained prompt the coding agent "
+        "can execute to fix every issue found. If nothing is broken, say so "
+        "plainly and end with FIX PROMPT: none. "
+        f"The requested reasoning effort is {effort}; respect it. Keep the "
+        "answer concise and user-facing."
+    )
+
+
+_BROWSER_TOOL_STATUS = {
+    "browser_read_elements": "Reading the preview page elements...",
+    "browser_click": "Clicking a preview element...",
+    "browser_fill": "Typing into a preview input...",
+    "browser_scroll": "Scrolling the preview page...",
+    "browser_navigate": "Navigating the preview...",
+    "browser_inspect": "Reading the preview page...",
+    "browser_console_errors": "Reading the browser console errors...",
+    "browser_screenshot": "Capturing a preview screenshot...",
+}
+
+
+def _browser_tool_status(tool_name: str) -> str:
+    return _BROWSER_TOOL_STATUS.get(tool_name, f"Using {tool_name}...")
+
+
+def _browser_tool_target(arguments: dict) -> str:
+    for key in ("selector", "url", "to", "value"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value:
+            return truncate_text(value, 160)
+    return ""
+
 
 def _max_local_workspaces() -> int:
     """Local workspace cache cap (least-recently-used are evicted beyond it)."""
@@ -2490,6 +2561,274 @@ class AgentManager:
         self._save_state(agent_id, email, todos, responses)
         await emit_browser_event({"type": "task_status", "task": task})
         return output, files, checkpoint
+
+    @staticmethod
+    def _extract_fix_prompt(content: str) -> str | None:
+        """Pull the FIX PROMPT line (plus anything after it) out of a
+        browser-agent reply, so the UI can offer it as one click."""
+        match = _FIX_PROMPT_RE.search(content or "")
+        if match is None:
+            return None
+        prompt = match.group(1).strip()
+        tail = content[match.end():].strip()
+        if tail:
+            prompt = f"{prompt}\n{tail}"
+        return prompt or None
+
+    def _browser_agent_conversation(self, responses: dict) -> list[dict]:
+        """Return (creating if needed) the browser agent's saved chat."""
+        conversation = responses.get("browser_agent")
+        if not isinstance(conversation, dict):
+            conversation = {}
+        messages = conversation.get("messages")
+        if not isinstance(messages, list):
+            messages = []
+        conversation["messages"] = [
+            message for message in messages if isinstance(message, dict)
+        ]
+        responses["browser_agent"] = conversation
+        return conversation["messages"]
+
+    async def browser_agent_state(self, agent_id: str, email: str):
+        """The saved browser agent conversation for the preview panel."""
+        project = self._get_project(agent_id, email)
+        responses = self._load_responses(project)
+        conversation = responses.get("browser_agent")
+        raw = conversation.get("messages") if isinstance(conversation, dict) else None
+        if not isinstance(raw, list):
+            raw = []
+        messages = []
+        for message in raw:
+            if not isinstance(message, dict):
+                continue
+            entry = {
+                "role": message.get("role") if message.get("role") in {"user", "assistant"} else "assistant",
+                "content": message.get("content") or "",
+            }
+            if isinstance(message.get("fix_prompt"), str) and message["fix_prompt"]:
+                entry["fix_prompt"] = message["fix_prompt"]
+            messages.append(entry)
+        return {"messages": messages}
+
+    async def run_browser_agent(
+        self,
+        agent_id: str,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        on_event=None,
+    ):
+        """Run the QA browser agent against the agent's live preview.
+
+        A separate LLM lane from the coding agent: the system prompt turns
+        the model into an observer that drives the PyQt6 preview browser
+        (read elements, click, fill, scroll, console errors, screenshots),
+        reports the loopholes it finds, and ends with a FIX PROMPT the
+        coding agent can execute. Conversation history is saved per agent.
+        """
+        async with self._agent_lock(agent_id):
+            if self._is_agent_running(agent_id):
+                raise AgentWorkflowError(
+                    "Wait for the agent to finish before running the browser agent"
+                )
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            preview = responses.get("preview")
+            if not isinstance(preview, dict) or not preview.get("url"):
+                raise AgentWorkflowError(
+                    "Start the project preview before running the browser agent"
+                )
+            conversation = self._browser_agent_conversation(responses)
+            conversation.append({"role": "user", "content": user_prompt})
+            self._save_state(agent_id, email, todos, responses)
+
+            async def emit(event):
+                if on_event is not None:
+                    await on_event(event)
+
+            await emit({
+                "type": "status",
+                "text": "Starting the PyQt6 browser agent on the preview...",
+            })
+            await emit({
+                "type": "browser_agent_started",
+                "url": preview["url"],
+            })
+
+            openai_tools: list[dict] = []
+            async with self._mcp_session(
+                agent_id,
+                responses,
+                browser_preview_url=preview["url"],
+            ) as session:
+                tools_response = await session.list_tools()
+                # The browser agent observes only: every other MCP tool
+                # (file edits, GitHub, web) stays out of its hands.
+                browser_tools = [
+                    tool for tool in tools_response.tools
+                    if tool.name.startswith("browser_")
+                ]
+                openai_tools = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description or "",
+                            "parameters": tool.inputSchema,
+                        },
+                    }
+                    for tool in browser_tools
+                ]
+                if not openai_tools:
+                    raise AgentWorkflowError("No browser tools are available")
+
+                messages = [
+                    {
+                        "role": "system",
+                        "content": _browser_agent_system_prompt(
+                            effort,
+                            preview["url"],
+                        ),
+                    },
+                    *conversation[-BROWSER_AGENT_MAX_HISTORY:],
+                ]
+
+                async def report_rate_limit_retry(attempt, total):
+                    await emit({
+                        "type": "status",
+                        "text": (
+                            "A configured API key hit a temporary rate limit; "
+                            f"retrying with another configured key "
+                            f"({attempt + 1}/{total})."
+                        ),
+                    })
+
+                record_token_usage = self._token_usage_recorder(agent_id, email)
+                tool_call_count = 0
+                assistant_content = ""
+                while True:
+                    _tokens, _trimmed = fit_messages_to_budget(
+                        messages,
+                        openai_tools,
+                    )
+                    stream = await self.llm.create_completion(
+                        model=self.llm.model,
+                        messages=messages,
+                        tools=openai_tools,
+                        tool_choice="auto",
+                        reasoning_effort=effort,
+                        stream=True,
+                        on_retry=report_rate_limit_retry,
+                    )
+                    content_parts: list[str] = []
+                    tool_calls_by_index: dict[int, dict] = {}
+                    stream_usage = None
+                    async for chunk in stream:
+                        usage = getattr(chunk, "usage", None)
+                        if usage is not None:
+                            stream_usage = usage
+                        if not chunk.choices:
+                            continue
+                        delta = chunk.choices[0].delta
+                        if delta.content:
+                            content_parts.append(delta.content)
+                            await emit({
+                                "type": "browser_agent_delta",
+                                "text": delta.content,
+                            })
+                        for call_delta in delta.tool_calls or []:
+                            call = tool_calls_by_index.setdefault(
+                                call_delta.index,
+                                {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
+                            if call_delta.id:
+                                call["id"] = call_delta.id
+                            if call_delta.function and call_delta.function.name:
+                                call["function"]["name"] += call_delta.function.name
+                            if call_delta.function and call_delta.function.arguments:
+                                call["function"]["arguments"] += (
+                                    call_delta.function.arguments
+                                )
+                    if record_token_usage is not None and stream_usage is not None:
+                        await record_token_usage(stream_usage)
+
+                    assistant_content = "".join(content_parts)
+                    tool_calls = [
+                        call for _, call in sorted(tool_calls_by_index.items())
+                    ]
+                    assistant_message = {
+                        "role": "assistant",
+                        "content": assistant_content or None,
+                    }
+                    if tool_calls:
+                        assistant_message["tool_calls"] = tool_calls
+                    messages.append(assistant_message)
+
+                    if not tool_calls:
+                        if not assistant_content:
+                            raise AgentWorkflowError(
+                                "Browser agent returned an empty response"
+                            )
+                        break
+
+                    tool_call_count += len(tool_calls)
+                    for tool_call in tool_calls:
+                        try:
+                            arguments = json.loads(
+                                tool_call["function"]["arguments"]
+                            )
+                        except json.JSONDecodeError as exc:
+                            raise AgentWorkflowError(
+                                "LLM returned invalid browser tool arguments"
+                            ) from exc
+                        if not isinstance(arguments, dict):
+                            raise AgentWorkflowError(
+                                "Browser tool arguments must be a JSON object"
+                            )
+                        tool_name = tool_call["function"]["name"]
+                        await emit({
+                            "type": "status",
+                            "text": _browser_tool_status(tool_name),
+                        })
+                        activity = {
+                            "type": "tool_activity",
+                            "activity_id": f"browser-agent:{tool_call_count}",
+                            "name": tool_name,
+                            "target": _browser_tool_target(arguments),
+                            "status": "running",
+                        }
+                        await emit(activity)
+                        result = await session.call_tool(
+                            tool_name,
+                            arguments=arguments,
+                        )
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call["id"],
+                            "content": self._tool_text(result),
+                        })
+                        await emit({
+                            **activity,
+                            "status": "error" if result.isError else "completed",
+                        })
+
+            fix_prompt = self._extract_fix_prompt(assistant_content)
+            reply: dict = {"role": "assistant", "content": assistant_content}
+            if fix_prompt:
+                reply["fix_prompt"] = fix_prompt
+            conversation.append(reply)
+            self._save_state(agent_id, email, todos, responses)
+            await emit({
+                "type": "browser_agent_message",
+                "content": assistant_content,
+                "fix_prompt": fix_prompt or "",
+            })
+            return {"content": assistant_content, "fix_prompt": fix_prompt or ""}
 
     async def create_plan(
         self,

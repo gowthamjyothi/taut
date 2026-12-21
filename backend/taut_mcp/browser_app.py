@@ -127,6 +127,106 @@ class BrowserWindow(QMainWindow):
             )
             return
 
+        if action == "read_elements":
+            scope = json.dumps(arguments.get("selector", ""))
+            script = (
+                "(() => {"
+                "const scope = " + scope + ";"
+                "const root = scope ? (document.querySelector(scope) || "
+                "document) : document;"
+                "const selectorFor = (el) => {"
+                "if (el.id) return '#' + CSS.escape(el.id);"
+                "const parts = [];"
+                "let node = el;"
+                "for (let depth = 0; depth < 3 && node && node !== document.body; "
+                "depth++) {"
+                "const tag = node.tagName.toLowerCase();"
+                "const parent = node.parentElement;"
+                "if (!parent) { parts.unshift(tag); break; }"
+                "const same = Array.from(parent.children).filter((child) => "
+                "child.tagName === node.tagName);"
+                "const index = same.indexOf(node) + 1;"
+                "parts.unshift(same.length > 1 ? tag + ':nth-of-type(' + index "
+                "+ ')' : tag);"
+                "node = parent;"
+                "}"
+                "if (node === document.body) parts.unshift('body');"
+                "return parts.join(' > ');"
+                "};"
+                "const nodes = root.querySelectorAll('a, button, input, textarea, "
+                "select, form, label, h1, h2, h3, h4, [role=\"button\"], "
+                "[onclick], img');"
+                "const elements = [];"
+                "for (const el of nodes) {"
+                "if (elements.length >= 60) break;"
+                "const rect = el.getBoundingClientRect();"
+                "const style = getComputedStyle(el);"
+                "if (!rect.width || !rect.height || style.visibility === 'hidden' "
+                "|| style.display === 'none') continue;"
+                "const text = (el.innerText || el.alt || '')"
+                ".replace(/\\s+/g, ' ').trim().slice(0, 80);"
+                "elements.push({"
+                "tag: el.tagName.toLowerCase(),"
+                "text: text,"
+                "selector: selectorFor(el),"
+                "type: el.getAttribute('type') || el.getAttribute('role') || null,"
+                "value: (el.value !== undefined && el.value !== null) ? "
+                "String(el.value).slice(0, 80) : null"
+                "});"
+                "}"
+                "return {url: location.href, title: document.title, "
+                "elements: elements};"
+                "})()"
+            )
+            self.page.runJavaScript(
+                script,
+                lambda result: self._resolve(future, result or {}),
+            )
+            return
+
+        if action == "scroll":
+            to = arguments.get("to")
+            if to == "top":
+                movement = "window.scrollTo(0, 0)"
+            elif to == "bottom":
+                movement = "window.scrollTo(0, document.documentElement.scrollHeight)"
+            else:
+                dx = arguments.get("dx", 0)
+                dy = arguments.get("dy", 0)
+                movement = f"window.scrollBy({int(dx)}, {int(dy)})"
+            script = (
+                "(() => {" + movement
+                + "; return {scrollX: window.scrollX, scrollY: window.scrollY, "
+                "scrollHeight: document.documentElement.scrollHeight, "
+                "viewportHeight: window.innerHeight}; })()"
+            )
+            self.page.runJavaScript(
+                script,
+                lambda result: self._resolve(future, result or {}),
+            )
+            return
+
+        if action == "fill":
+            selector = json.dumps(arguments.get("selector", ""))
+            value = json.dumps(arguments.get("value", ""))
+            script = (
+                "(() => { const element = document.querySelector("
+                f"{selector}); if (!element) return "
+                f"{json.dumps({'filled': False, 'reason': 'not found'})}; "
+                "if (!('value' in element)) return "
+                f"{json.dumps({'filled': False, 'reason': 'not an input element'})}; "
+                "element.focus(); element.value = " + value
+                + "; element.dispatchEvent(new Event('input', {bubbles: true})); "
+                "element.dispatchEvent(new Event('change', {bubbles: true})); "
+                "return {filled: true, value: String(element.value).slice(0, 80)}; "
+                "})()"
+            )
+            self.page.runJavaScript(
+                script,
+                lambda result: self._resolve(future, result or {}),
+            )
+            return
+
         if action == "click":
             selector = json.dumps(arguments.get("selector", ""))
             script = (

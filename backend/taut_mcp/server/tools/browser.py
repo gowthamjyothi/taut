@@ -155,6 +155,43 @@ def register_browser_tools(mcp: FastMCP, companion: BrowserCompanion):
         return await companion.call("click", selector=selector)
 
     @mcp.tool()
+    async def browser_read_elements(selector: str = "") -> dict:
+        """List the preview page's visible interactive elements (links,
+        buttons, inputs, headings, images) with their text and CSS
+        selectors, optionally scoped to one container selector."""
+
+        if not isinstance(selector, str) or len(selector) > 512:
+            raise ValueError("The optional container selector must be at most 512 characters")
+        return await companion.call("read_elements", selector=selector)
+
+    @mcp.tool()
+    async def browser_scroll(
+        dx: int = 0,
+        dy: int = 0,
+        to: str = "",
+    ) -> dict:
+        """Scroll the preview page: by dx/dy pixels, or to 'top'/'bottom'."""
+
+        if to not in {"", "top", "bottom"}:
+            raise ValueError("The scroll target must be 'top' or 'bottom'")
+        if not isinstance(dx, int) or not isinstance(dy, int):
+            raise ValueError("Scroll offsets must be integers")
+        if abs(dx) > 100_000 or abs(dy) > 100_000:
+            raise ValueError("Scroll offsets are too large")
+        return await companion.call("scroll", dx=dx, dy=dy, to=to)
+
+    @mcp.tool()
+    async def browser_fill(selector: str, value: str) -> dict:
+        """Type text into an input, textarea, or select by its CSS selector,
+        firing input and change events like a real keystroke."""
+
+        if not isinstance(selector, str) or not selector.strip() or len(selector) > 512:
+            raise ValueError("A non-empty CSS selector of at most 512 characters is required")
+        if not isinstance(value, str) or len(value) > 2000:
+            raise ValueError("The value to type must be at most 2000 characters")
+        return await companion.call("fill", selector=selector, value=value)
+
+    @mcp.tool()
     async def browser_inspect() -> dict:
         """Read the current preview page title, URL, and visible text."""
 

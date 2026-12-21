@@ -114,8 +114,8 @@ main {
 /* Collapsed sidebar: a slim rail holding only the expand button, so the
    workspace takes nearly the full width. */
 .chat_history.collapsed {
-    width: 46px;
-    min-width: 46px;
+    width: 52px;
+    min-width: 52px;
     padding: 10px 4px;
 }
 
@@ -128,8 +128,8 @@ main {
     flex: 0 0 auto;
     align-self: flex-end;
     margin: 0 0 10px;
-    width: 30px;
-    height: 24px;
+    width: 35px;
+    height: 29px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -137,7 +137,7 @@ main {
     color: #aaa;
     border: 1px solid #383838;
     border-radius: 6px;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1;
     cursor: pointer;
     padding: 0;
@@ -462,6 +462,20 @@ main {
     color: white;
 }
 
+/* Browser tab dot: lights up when the chat has HTML files to preview. */
+.window-tab.has-preview::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #4da6ff;
+    box-shadow: 0 0 4px #4da6ff;
+}
+
+.window-tab.has-preview.active::after {
+    display: none;
+}
+
 /* Close X Button */
 .close-btn {
     background: transparent;
@@ -780,6 +794,71 @@ main {
     margin: 0;
 }
 
+/* Chat Browser tab: renders the HTML files the chat builds, served from
+   /chat_preview/{chat_id}/{token}/{path}. The iframe is sandboxed so the
+   generated page cannot reach TAUT's session. */
+.chat-preview-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+.chat-preview-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.chat-preview-label {
+    font-size: 12px;
+    color: #aaa;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+}
+
+.chat-preview-select {
+    background: #1b1b1b;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 13px;
+    max-width: 260px;
+}
+
+.chat-preview-select:empty {
+    display: none;
+}
+
+.chat-preview-toolbar a {
+    color: #9dc7ff;
+    font-size: 12px;
+}
+
+.chat-preview-toolbar a[hidden] {
+    display: none;
+}
+
+#chat-preview-frame {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    border: 1px solid #444;
+    border-radius: 6px;
+    background: white;
+}
+
+.chat-preview-hint {
+    font-size: 12px;
+    opacity: 0.7;
+    margin: 0;
+}
+
 /* Plan tasks: completed uses the slate chip look (no green); pending,
    active, blocked, and cancelled keep their tinted status colors. */
 .todo-pending {
@@ -1092,7 +1171,169 @@ main {
 
 #panel-agent-browser .window-body {
     display: flex;
+    flex-direction: column;
     overflow: hidden;
+}
+
+/* Browser agent panel under the preview: its messages, the clickable
+   fix prompt, and the text area that talks to the browser agent. */
+.browser-agent-panel {
+    flex: 0 0 auto;
+    max-height: 45%;
+    min-height: 120px;
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid #444;
+    margin-top: 10px;
+    padding-top: 10px;
+    color: #ddd;
+    overflow: hidden;
+}
+
+.browser-agent-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.browser-agent-heading h3,
+.browser-agent-panel p {
+    margin: 0;
+}
+
+.browser-agent-hint {
+    color: #9a9a9a;
+    font-size: 12px;
+    margin-top: 4px !important;
+}
+
+.browser-agent-status {
+    color: #9dc7ff;
+    font-size: 12px;
+    margin-top: 6px !important;
+    min-height: 16px;
+}
+
+#browser-agent-scan {
+    background: #24272c;
+    border: 1px solid #3d424b;
+    color: #c7cbd1;
+    border-radius: 14px;
+    padding: 6px 14px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#browser-agent-scan:hover:not(:disabled) {
+    background: #2d323a;
+    color: #eceef1;
+}
+
+#browser-agent-scan:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.browser-agent-messages {
+    flex: 1;
+    min-height: 48px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding-right: 4px;
+}
+
+.browser-agent-message {
+    max-width: 92%;
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.browser-agent-user {
+    align-self: flex-end;
+    background: #343434;
+}
+
+.browser-agent-assistant {
+    align-self: flex-start;
+    background: #24272c;
+    border: 1px solid #33373f;
+}
+
+.browser-agent-error {
+    align-self: stretch;
+    background: #3a2224;
+    border: 1px solid #5c3036;
+    color: #ffb4ba;
+}
+
+/* The clickable fix prompt under a browser agent summary. */
+.browser-agent-fix-btn {
+    margin-top: 10px;
+    background: #1f3a2b;
+    border: 1px solid #3d6b4f;
+    color: #b6e2c4;
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    text-align: left;
+}
+
+.browser-agent-fix-btn:hover {
+    background: #25482f;
+    color: #e2f7e9;
+    border-color: #4d8563;
+}
+
+.browser-agent-composer {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.browser-agent-composer textarea {
+    flex: 1;
+    min-height: 44px;
+    max-height: 120px;
+    resize: vertical;
+    background: #1b1b1b;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 8px;
+    padding: 9px 10px;
+    font-size: 13px;
+    font-family: inherit;
+}
+
+.browser-agent-composer button {
+    background: #2c2c2c;
+    color: #ddd;
+    border: 1px solid #4a4a4a;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.browser-agent-composer button:hover:not(:disabled) {
+    background: #373737;
+    color: white;
+}
+
+.browser-agent-composer button:disabled {
+    opacity: 0.5;
+    cursor: default;
 }
 
 .agent-preview-controls h3,

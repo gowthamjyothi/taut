@@ -27,6 +27,7 @@ import asyncio
 import io
 import json
 import logging
+import hmac
 import mimetypes
 import re
 import secrets
@@ -34,7 +35,12 @@ import zipfile
 from collections import OrderedDict
 from typing import Literal
 
-from agents.manager import AgentManager, AgentWorkflowError, PreviewUnavailableError
+from agents.manager import (
+    AgentManager,
+    AgentWorkflowError,
+    BROWSER_AGENT_SCAN_PROMPT,
+    PreviewUnavailableError,
+)
 from agents.context import AGENT_CONTEXT_WINDOW_TOKENS
 from agents.storage import WorkspaceStorageError
 from app import github_app
@@ -64,6 +70,10 @@ class AgentRequest(BaseModel):
     user_prompt: str
     effort: Literal["low", "medium", "high", "max"] = "medium"
     plugins: list[str] | None = None
+
+class BrowserAgentRequest(BaseModel):
+    user_prompt: str
+    effort: Literal["low", "medium", "high", "max"] = "medium"
 
 class AgentFileSelectionRequest(BaseModel):
     selected_files: list[str]
@@ -411,6 +421,21 @@ CHAT_FILE_MAX_PER_FILE = 100_000
 CHAT_FILE_MAX_TOTAL = 1_000_000
 CHAT_FILE_STORE_MAX_CHATS = 100
 _CHAT_FILES: OrderedDict[str, OrderedDict[str, str]] = OrderedDict()
+# Per-chat random tokens that unlock /chat_preview/{chat_id}/{token}/...:
+# the preview iframe renders generated HTML in a sandboxed (opaque) origin,
+# so its subresource requests cannot carry the session cookie. The token
+# in the URL path replaces the cookie for those loads. Evicted with the
+# chat's files.
+_CHAT_PREVIEW_TOKENS: dict[str, str] = {}
+
+
+def chat_preview_token(chat_id: str) -> str:
+    """Return (creating if needed) the chat's preview token."""
+    token = _CHAT_PREVIEW_TOKENS.get(chat_id)
+    if token is None:
+        token = secrets.token_urlsafe(24)
+        _CHAT_PREVIEW_TOKENS[chat_id] = token
+    return token
 
 
 def _chat_file_map(chat_id: str) -> "OrderedDict[str, str]":
@@ -422,7 +447,8 @@ def _chat_file_map(chat_id: str) -> "OrderedDict[str, str]":
     else:
         _CHAT_FILES.move_to_end(chat_id)
     while len(_CHAT_FILES) > CHAT_FILE_STORE_MAX_CHATS:
-        _CHAT_FILES.popitem(last=False)
+        evicted, _ = _CHAT_FILES.popitem(last=False)
+        _CHAT_PREVIEW_TOKENS.pop(evicted, None)
     return files
 
 
@@ -947,9 +973,11 @@ async def _chat_stream(req, email, client, byok=False):
                     if name in CHAT_FILE_TOOL_NAMES and not (
                         isinstance(result, dict) and "error" in result
                     ):
-                        # Deliver the fresh file list so the frontend can
-                        # offer downloads while the chat is still streaming.
-                        yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id)}, ensure_ascii=False)}\n\n"
+                        # Deliver the fresh file list (with the preview
+                        # token) so the frontend can offer downloads and
+                        # point the Browser tab at new HTML while the chat
+                        # is still streaming.
+                        yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id), 'preview_token': chat_preview_token(req.chat_id)}, ensure_ascii=False)}\n\n"
 
             response_text = "".join(parts)
             persisted = [
@@ -1084,7 +1112,10 @@ def list_chat_files(chat_id: str, request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     if not _chat_owned_by(chat_id, email):
         raise HTTPException(status_code=404, detail="Chat not found")
-    return {"files": chat_file_list(chat_id)}
+    return {
+        "files": chat_file_list(chat_id),
+        "preview_token": chat_preview_token(chat_id),
+    }
 
 
 @app.get("/api/chat/{chat_id}/file/{file_path:path}")
@@ -1111,6 +1142,41 @@ def download_chat_file(chat_id: str, file_path: str, request: Request):
             ),
         },
     )
+
+
+@app.get("/chat_preview/{chat_id}/{preview_token}/{file_path:path}")
+def chat_preview(chat_id: str, preview_token: str, file_path: str, request: Request):
+    """Serve one chat-built file inline for the chat Browser tab.
+
+    Authenticated by the chat's random preview token instead of the session
+    cookie: the preview iframe runs generated HTML under a CSP sandbox, so
+    its opaque origin cannot send cookies, yet relative assets such as
+    styles.css still resolve inside this URL tree and load with the token.
+    Owner sessions may also fetch directly.
+    """
+    email = request.session.get("email")
+    owned = bool(email) and _chat_owned_by(chat_id, email)
+    token_ok = hmac.compare_digest(
+        preview_token,
+        _CHAT_PREVIEW_TOKENS.get(chat_id, ""),
+    )
+    if not (owned or token_ok):
+        raise HTTPException(status_code=404, detail="File not found")
+    try:
+        normalized = _chat_file_path(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+    content = (_CHAT_FILES.get(chat_id) or {}).get(normalized)
+    if content is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    media_type = mimetypes.guess_type(normalized)[0] or "text/plain"
+    headers = {"Cache-Control": "no-store"}
+    if media_type == "text/html":
+        # Generated HTML is untrusted: the sandbox keeps scripts running in
+        # an opaque origin without allow-same-origin, so a previewed page
+        # cannot reach TAUT's cookies, storage, or this page's DOM.
+        headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms"
+    return Response(content, media_type=media_type, headers=headers)
 
 
 @app.get("/api/chat/{chat_id}/files.zip")
@@ -1484,6 +1550,45 @@ async def agent_preview_activity(agent_id: str, request: Request):
         return await agent_manager.preview_activity(agent_id, email)
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+@app.get("/api/agents/{agent_id}/browser_agent")
+async def get_browser_agent(agent_id: str, request: Request):
+    """The saved browser agent conversation for the preview panel."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return await agent_manager.browser_agent_state(agent_id, email)
+
+
+@app.post("/api/agents/{agent_id}/browser_agent")
+async def run_browser_agent(agent_id: str, req: BrowserAgentRequest, request: Request):
+    """Run the QA browser agent against the agent's live preview.
+
+    A separate LLM lane with its own system prompt: it drives the PyQt6
+    preview browser (read elements, click, fill, scroll, console errors,
+    screenshots), streams its findings as server-sent events, and finishes
+    with a clickable fix prompt for the agent tab.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    # An empty prompt runs the backend's default find-the-loopholes scan;
+    # any other text is a specific instruction for the browser agent.
+    prompt = req.user_prompt.strip() or BROWSER_AGENT_SCAN_PROMPT
+
+    # Saved BYOK providers run the browser agent on the user's own
+    # load-balanced pool; without them TAUT's own key does.
+    _client, manager = _user_llm_lane(email)
+    return agent_event_stream(
+        lambda emit_event: manager.run_browser_agent(
+            agent_id,
+            email,
+            prompt,
+            req.effort,
+            on_event=emit_event,
+        )
+    )
+
 
 @app.get("/preview/{agent_id}", include_in_schema=False)
 async def open_agent_preview(agent_id: str, request: Request):

@@ -4,11 +4,11 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=7" />
+    <link rel="stylesheet" href="/css/styles.css?v=8" />
 </head>
 <body>
     <header>
-        <p>An safe Agent</p>
+        <p>TAUT - An safe Agent</p>
         <div class="login-box">
             <p class="get_name">User Name</p>
             <div class="works-menu-wrap">
@@ -140,10 +140,23 @@
                     </form>
                 </div>
 
-                <!-- Panel 2: Reusable Browser Content -->
+                <!-- Panel 2: Preview of the HTML files the chat builds -->
                 <div class="tab-panel browser-tabs" id="panel-browser">
                     <div class="window-body">
-                        <!-- Write your own Browser HTML/JS here -->
+                        <div class="chat-preview-panel">
+                            <div class="chat-preview-toolbar">
+                                <label class="chat-preview-label" for="chat-preview-file">Preview file</label>
+                                <select class="chat-preview-select" id="chat-preview-file" onchange="loadChatPreview()"></select>
+                                <a id="chat-preview-open" href="#" target="_blank" rel="noopener" hidden>Open in a new tab</a>
+                            </div>
+                            <iframe
+                                id="chat-preview-frame"
+                                title="Chat file preview"
+                                referrerpolicy="no-referrer"
+                                sandbox="allow-scripts allow-forms"
+                                src="about:blank"></iframe>
+                            <p class="chat-preview-hint" id="chat-preview-hint">HTML files the assistant builds in this chat are previewed here.</p>
+                        </div>
                     </div>
                 </div>
 
@@ -243,6 +256,33 @@
                                 referrerpolicy="no-referrer"
                                 src="about:blank"></iframe>
                         </div>
+                        <!-- Browser agent: a separate LLM lane that drives the
+                             running preview in the real PyQt6 browser, reports
+                             the loopholes it finds, and hands the agent tab a
+                             fix prompt. -->
+                        <section class="browser-agent-panel" id="browser-agent-panel">
+                            <div class="browser-agent-heading">
+                                <h3>Browser agent</h3>
+                                <button
+                                    type="button"
+                                    id="browser-agent-scan"
+                                    onclick="runBrowserAgentScan()"
+                                    title="Drive the running preview in a real PyQt6 browser to find what is broken"
+                                >Find loopholes</button>
+                            </div>
+                            <p class="browser-agent-hint">
+                                The browser agent exercises the live preview in a real PyQt6 browser — reading elements, clicking, filling inputs, scrolling, and watching console errors — then summarizes what to fix as one prompt.
+                            </p>
+                            <p class="browser-agent-status" id="browser-agent-status" role="status" aria-live="polite"></p>
+                            <div class="browser-agent-messages" id="browser-agent-messages"></div>
+                            <form class="browser-agent-composer" onsubmit="return false">
+                                <textarea
+                                    id="browser-agent-input"
+                                    rows="2"
+                                    placeholder="Ask the browser agent about the preview, for example: click the submit button and tell me what happens"></textarea>
+                                <button type="button" id="browser-agent-send" onclick="sendBrowserAgentMessage()">Send</button>
+                            </form>
+                        </section>
                     </div>
                 </div>
 
@@ -2568,6 +2608,184 @@
             }
         }
 
+        // --- Browser agent (QA lane over the live preview) ---
+        // A separate LLM endpoint (/api/agents/{id}/browser_agent) drives the
+        // running preview in the real PyQt6 browser: read elements, click,
+        // fill, scroll, console errors. Its reply streams here, and when it
+        // ends with a FIX PROMPT the button below it sends that prompt to
+        // the agent tab, which does the fixing. The text area talks to the
+        // same browser agent for follow-up questions.
+
+        let browser_agent_running = false;
+
+        function setBrowserAgentRunning(running)
+        {
+            browser_agent_running = running;
+            const scanButton = document.getElementById("browser-agent-scan");
+            const sendButton = document.getElementById("browser-agent-send");
+            if (scanButton) scanButton.disabled = running;
+            if (sendButton) sendButton.disabled = running;
+        }
+
+        function renderBrowserAgentMessage(message)
+        {
+            const box = document.getElementById("browser-agent-messages");
+            if (!box) return null;
+            const entry = document.createElement("div");
+            entry.className = "browser-agent-message "
+                + (message.role === "user" ? "browser-agent-user" : "browser-agent-assistant");
+            if (message.role === "user") {
+                entry.textContent = message.content;
+            } else {
+                entry.classList.add("markdown-body");
+                entry.innerHTML = renderMarkdown(message.content || "");
+                const fixPrompt = (message.fix_prompt || "").trim();
+                if (fixPrompt && !/^none\b/i.test(fixPrompt)) {
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.className = "browser-agent-fix-btn";
+                    button.textContent = "Fix this in the agent tab";
+                    button.title = "Open the agent tab and run this fix prompt";
+                    button.onclick = () => applyBrowserAgentFixPrompt(fixPrompt);
+                    entry.append(button);
+                }
+            }
+            box.append(entry);
+            entry.scrollIntoView({block: "end", behavior: "smooth"});
+            return entry;
+        }
+
+        function applyBrowserAgentFixPrompt(fixPrompt)
+        {
+            if (!current_agent_id) return;
+            if (agent_running.get(current_agent_id)) {
+                const status = document.getElementById("browser-agent-status");
+                if (status) {
+                    status.textContent =
+                        "The agent is already running; wait for it to finish before fixing.";
+                }
+                return;
+            }
+            // Open the agent tab, fill its composer with the fix prompt, and
+            // send it: the agent applies the browser agent's findings.
+            switch_tab("agent-chat", "agentWindow");
+            const prompt = document.getElementById("agent-user");
+            prompt.value = fixPrompt;
+            prompt.focus();
+            sendAgent();
+        }
+
+        async function runBrowserAgent(prompt)
+        {
+            if (!current_agent_id || browser_agent_running) return;
+            const agent_id = current_agent_id;
+            const status = document.getElementById("browser-agent-status");
+            if (agent_running.get(agent_id)) {
+                if (status) status.textContent =
+                    "Wait for the agent to finish before running the browser agent.";
+                return;
+            }
+            if (!agent_previews.get(agent_id)) {
+                if (status) status.textContent =
+                    "Start the project preview first: the browser agent drives the live preview.";
+                return;
+            }
+            setBrowserAgentRunning(true);
+            let liveEntry = null;
+            let streamed = "";
+            try {
+                if (prompt) {
+                    renderBrowserAgentMessage({role: "user", content: prompt});
+                }
+                if (status) status.textContent = "Starting the PyQt6 browser agent...";
+                const response = await fetch(
+                    "/api/agents/" + encodeURIComponent(agent_id) + "/browser_agent",
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({user_prompt: prompt, effort: "medium"})
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Browser agent request failed"));
+                }
+                await readAgentEventStream(response, event => {
+                    if (!event || typeof event !== "object") return;
+                    if (event.type === "status") {
+                        if (event.text && status) status.textContent = event.text;
+                    } else if (event.type === "browser_agent_delta") {
+                        streamed += event.text || "";
+                        if (!liveEntry) {
+                            liveEntry = document.createElement("div");
+                            liveEntry.className =
+                                "browser-agent-message browser-agent-assistant markdown-body";
+                            document.getElementById("browser-agent-messages").append(liveEntry);
+                        }
+                        liveEntry.innerHTML = renderMarkdown(streamed);
+                        liveEntry.scrollIntoView({block: "end"});
+                    } else if (event.type === "browser_agent_message") {
+                        if (liveEntry) liveEntry.remove();
+                        liveEntry = null;
+                        streamed = "";
+                        renderBrowserAgentMessage({
+                            role: "assistant",
+                            content: event.content,
+                            fix_prompt: event.fix_prompt
+                        });
+                        if (status) status.textContent = "Browser agent finished.";
+                    } else if (event.type === "error") {
+                        throw new Error(event.message || "Browser agent failed");
+                    }
+                });
+            } catch (error) {
+                if (liveEntry) liveEntry.remove();
+                const entry = document.createElement("div");
+                entry.className = "browser-agent-message browser-agent-error";
+                entry.textContent = error.message || "Browser agent failed";
+                document.getElementById("browser-agent-messages").append(entry);
+                if (status) status.textContent = "";
+            } finally {
+                setBrowserAgentRunning(false);
+            }
+        }
+
+        async function runBrowserAgentScan()
+        {
+            if (!current_agent_id || browser_agent_running) return;
+            // An empty prompt asks the backend to run its default
+            // find-the-loopholes scan.
+            await runBrowserAgent("");
+        }
+
+        async function sendBrowserAgentMessage()
+        {
+            if (!current_agent_id || browser_agent_running) return;
+            const input = document.getElementById("browser-agent-input");
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = "";
+            await runBrowserAgent(text);
+        }
+
+        async function loadBrowserAgentHistory(agent_id)
+        {
+            const box = document.getElementById("browser-agent-messages");
+            if (!box) return;
+            box.replaceChildren();
+            try {
+                const response = await fetch(
+                    "/api/agents/" + encodeURIComponent(agent_id) + "/browser_agent"
+                );
+                if (!response.ok) return;
+                const data = await response.json();
+                for (const message of data.messages || []) {
+                    renderBrowserAgentMessage(message);
+                }
+            } catch (error) {
+                console.error("Could not load browser agent history:", error);
+            }
+        }
+
         async function openAgentBrowser()
         {
             switch_tab("agent-browser", "agentWindow");
@@ -2575,6 +2793,7 @@
             const agent_id = current_agent_id;
             sendPreviewActivity(agent_id);
             const status = document.getElementById("agent-preview-status");
+            loadBrowserAgentHistory(agent_id);
             const preview = agent_previews.get(agent_id);
             if (preview) {
                 setAgentPreview(preview);
@@ -2809,7 +3028,11 @@
                             assistantMessage.scrollIntoView({block: "end"});
                         }
                     } else if (event.type === "files") {
-                        render_chat_files(event.files || []);
+                        render_chat_files(
+                            event.files || [],
+                            event.preview_token,
+                            true
+                        );
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Chat response failed");
                     }
@@ -3023,7 +3246,77 @@
             await load_chat_files();
         }
 
-        function render_chat_files(files)
+        // --- Chat file preview (Browser tab) ---
+        // HTML files the chat builds render in the chat window's Browser
+        // tab: /chat_preview/{chat_id}/{token}/{path} serves them inline
+        // from temporary memory, and relative assets such as styles.css
+        // resolve inside the same URL tree. The iframe is sandboxed so the
+        // generated page cannot touch TAUT's session.
+
+        function isHtmlPath(path)
+        {
+            return typeof path === "string" && path.toLowerCase().endsWith(".html");
+        }
+
+        let chat_preview_token_value = null;
+        const chat_html_seen = new Set();
+
+        function loadChatPreview()
+        {
+            const select = document.getElementById("chat-preview-file");
+            const frame = document.getElementById("chat-preview-frame");
+            const openLink = document.getElementById("chat-preview-open");
+            if (!select || !frame || !current_chat_id || !chat_preview_token_value) return;
+            const path = select.value;
+            if (!path) return;
+            const url = "/chat_preview/" + encodeURIComponent(current_chat_id)
+                + "/" + encodeURIComponent(chat_preview_token_value)
+                + "/" + path.split("/").map(encodeURIComponent).join("/");
+            frame.src = url;
+            openLink.href = url;
+            openLink.hidden = false;
+        }
+
+        function renderChatPreviewSetup(htmlFiles, autoShow)
+        {
+            const select = document.getElementById("chat-preview-file");
+            const frame = document.getElementById("chat-preview-frame");
+            const openLink = document.getElementById("chat-preview-open");
+            const hint = document.getElementById("chat-preview-hint");
+            const tab = document.getElementById("tab-browser");
+            if (!select || !frame || !hint) return;
+            const previouslySelected = select.value;
+            select.replaceChildren();
+            for (const file of htmlFiles) {
+                const option = document.createElement("option");
+                option.value = file.path;
+                option.textContent = file.path;
+                select.append(option);
+            }
+            const hasPreview = htmlFiles.length > 0 && current_chat_id && chat_preview_token_value;
+            if (tab) tab.classList.toggle("has-preview", hasPreview);
+            if (!hasPreview) {
+                if (frame.getAttribute("src") !== "about:blank") frame.src = "about:blank";
+                openLink.hidden = true;
+                openLink.removeAttribute("href");
+                hint.textContent = "HTML files the assistant builds in this chat are previewed here.";
+                return;
+            }
+            if (!htmlFiles.some(file => file.path === select.value)) {
+                const keep = previouslySelected
+                    && htmlFiles.some(file => file.path === previouslySelected);
+                const preferred = keep
+                    ? previouslySelected
+                    : (htmlFiles.find(file => file.path.toLowerCase() === "index.html") || htmlFiles[0]).path;
+                select.value = preferred;
+            }
+            hint.textContent = "Previewing " + select.value
+                + " \u00b7 served from the files this chat built";
+            loadChatPreview();
+            if (autoShow) switch_tab("browser");
+        }
+
+        function render_chat_files(files, preview_token, live = false)
         {
             const list = document.getElementById("chat-files-list");
             const zipButton = document.getElementById("chat-files-zip");
@@ -3031,7 +3324,13 @@
             list.replaceChildren();
             if (!current_chat_id) {
                 zipButton.hidden = true;
+                chat_preview_token_value = null;
+                chat_html_seen.clear();
+                renderChatPreviewSetup([], false);
                 return;
+            }
+            if (typeof preview_token === "string" && preview_token) {
+                chat_preview_token_value = preview_token;
             }
             for (const file of files || []) {
                 const item = document.createElement("li");
@@ -3043,6 +3342,17 @@
                 list.append(item);
             }
             zipButton.hidden = !(files || []).length;
+            // New HTML built during this send flips the Browser tab on so
+            // the preview is displayed right away.
+            const htmlFiles = (files || []).filter(file => isHtmlPath(file.path));
+            let newHtml = false;
+            for (const file of htmlFiles) {
+                if (!chat_html_seen.has(file.path)) {
+                    chat_html_seen.add(file.path);
+                    newHtml = true;
+                }
+            }
+            renderChatPreviewSetup(htmlFiles, newHtml && live);
         }
 
         async function load_chat_files()
@@ -3054,7 +3364,7 @@
                 );
                 if (!response.ok) return;
                 const data = await response.json();
-                render_chat_files(data.files || []);
+                render_chat_files(data.files || [], data.preview_token);
             } catch (error) {
                 console.error("Could not load chat files:", error);
             }
@@ -3071,6 +3381,7 @@
         {
             const chat_messages = document.querySelector(".chat-messages");
             chat_messages.replaceChildren();
+            chat_html_seen.clear();
 
             for (const message of messages) {
                 if (message.role !== "user" && message.role !== "assistant") {
