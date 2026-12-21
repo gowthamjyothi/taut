@@ -1189,21 +1189,26 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
             open_preview=AsyncMock(return_value={"tab_id": "tab-1"}),
             is_running=True,
         )
-        with (
-            patch.object(
-                manager.local_previews,
-                "start",
-                new_callable=AsyncMock,
-                return_value=dict(local_preview),
-            ) as local_start,
-            patch("agents.manager.browser_service", browser_service),
-        ):
-            preview = await manager._start_preview(
-                "agent-1",
-                "user@example.test",
-                ["npm", "run", "dev", "--", "--port", "{port}"],
-                cwd="/workspace/frontend",
-            )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch(
+                    "agents.manager.WORKSPACES_DIR",
+                    Path(temp_dir) / "workspaces",
+                ),
+                patch.object(
+                    manager.local_previews,
+                    "start",
+                    new_callable=AsyncMock,
+                    return_value=dict(local_preview),
+                ) as local_start,
+                patch("agents.manager.browser_service", browser_service),
+            ):
+                preview = await manager._start_preview(
+                    "agent-1",
+                    "user@example.test",
+                    ["npm", "run", "dev", "--", "--port", "{port}"],
+                    cwd="/workspace/frontend",
+                )
 
         self.assertEqual(preview["runner"], "local")
         self.assertEqual(preview["url"], "/preview/agent-1/")
@@ -1233,27 +1238,32 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
         browser_service = SimpleNamespace(
             ensure_started=AsyncMock(return_value=False),
         )
-        with (
-            patch.object(
-                manager.local_previews,
-                "start",
-                new_callable=AsyncMock,
-                return_value={
-                    "url": "http://127.0.0.1:43112",
-                    "port": 43112,
-                    "command_id": "124",
-                    "command": ["npm", "start"],
-                    "install_command": None,
-                    "cwd": "/workspace",
-                },
-            ),
-            patch("agents.manager.browser_service", browser_service),
-        ):
-            preview = await manager._start_preview(
-                "agent-1",
-                "user@example.test",
-                ["npm", "run", "dev", "--", "--port", "{port}"],
-            )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch(
+                    "agents.manager.WORKSPACES_DIR",
+                    Path(temp_dir) / "workspaces",
+                ),
+                patch.object(
+                    manager.local_previews,
+                    "start",
+                    new_callable=AsyncMock,
+                    return_value={
+                        "url": "http://127.0.0.1:43112",
+                        "port": 43112,
+                        "command_id": "124",
+                        "command": ["npm", "start"],
+                        "install_command": None,
+                        "cwd": "/workspace",
+                    },
+                ),
+                patch("agents.manager.browser_service", browser_service),
+            ):
+                preview = await manager._start_preview(
+                    "agent-1",
+                    "user@example.test",
+                    ["npm", "run", "dev", "--", "--port", "{port}"],
+                )
 
         self.assertEqual(preview["url"], "/preview/agent-1/")
 
