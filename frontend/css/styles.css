@@ -466,6 +466,37 @@ main {
     border: 1px solid #33373f;
 }
 
+/* Follow-up recommendation pills: two clickable next-message
+   suggestions (recomend1 / recomend2) render under each response;
+   clicking one sends it as the next message automatically. */
+.recommend-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-self: flex-end;
+    max-width: 80%;
+}
+
+.recommend-row .recomend1,
+.recommend-row .recomend2 {
+    background: #24272c;
+    border: 1px solid #3d424b;
+    color: #c7cbd1;
+    font-size: 12px;
+    padding: 7px 14px;
+    border-radius: 14px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.recommend-row .recomend1:hover,
+.recommend-row .recomend2:hover {
+    background: #2d323a;
+    border-color: #4a5160;
+    color: #eceef1;
+}
+
 /* Markdown-rendered assistant replies. The bubble carries pre-wrap for
    plain text; markdown output manages its own line breaks. */
 .markdown-body {

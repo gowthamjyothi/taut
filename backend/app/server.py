@@ -96,6 +96,12 @@ class ByokProvider(BaseModel):
 class ByokSettingsRequest(BaseModel):
     providers: list[ByokProvider]
 
+class RecommendRequest(BaseModel):
+    """The just-finished exchange (the user's prompt and the assistant's
+    reply) that /api/recommend turns into two short follow-up pills."""
+    prompt: str = ""
+    response: str = ""
+
 logger = logging.getLogger(__name__)
 
 # Background agent runs that persist beyond a single SSE / HTTP connection.
@@ -2021,6 +2027,107 @@ async def create_chat_name(
 
     client, _manager = _user_llm_lane(email)
     return await _create_chat_name_flow(chat_id, email, req.user_prompt, client)
+
+
+# --- Follow-up recommendations ---
+# After a response finishes streaming, the frontend sends the prompt and
+# the reply here; the LLM lane proposes two short follow-ups that render
+# under the response as the clickable recomend1 / recomend2 pills.
+RECOMMEND_SYSTEM_PROMPT = (
+    "You write the user's next message in a chat. Read the user's prompt "
+    "and the assistant's reply, then suggest exactly two follow-up "
+    "messages the user could send next. Each follow-up must be fewer than "
+    "10 words, plain text with no quotes, numbering, or markdown, and the "
+    "two must be different from each other. Reply with ONLY a JSON array "
+    'of two strings, for example ["show me the code", "explain step two"].'
+)
+
+
+def _parse_recommendations(raw: str) -> list[str]:
+    """Pull up to two short follow-up strings out of an LLM reply.
+
+    The model is told to answer with a bare JSON array of two strings,
+    but free-form models wrap it in prose or code fences, so the parser
+    handles those too — and enforces the fewer-than-10-words rule itself
+    rather than trusting the model.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+    text = re.sub(r"\s*```$", "", text).strip()
+    picks: list[str] = []
+    start = text.find("[")
+    end = text.rfind("]")
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(text[start:end + 1])
+            if isinstance(parsed, list):
+                picks = [str(item) for item in parsed if str(item).strip()]
+        except (ValueError, TypeError):
+            picks = []
+    if not picks:
+        # Fallbacks for models that ignored the JSON instruction: quoted
+        # strings first, then plain non-empty lines.
+        picks = re.findall(r'"([^"\n]{3,80})"', text) or [
+            line.strip() for line in text.splitlines() if line.strip()
+        ]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for pick in picks:
+        words = pick.strip().strip('"\u201c\u201d').split()
+        if not words:
+            continue
+        # Fewer than 10 words: cap at nine, and keep the pill short.
+        short = " ".join(words[:9])[:90]
+        key = short.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(short)
+        if len(cleaned) == 2:
+            break
+    return cleaned
+
+
+@app.post("/api/recommend")
+async def recommend_follow_ups(req: RecommendRequest, request: Request):
+    """Two clickable follow-up suggestions for the chat and agent runs.
+
+    The reply goes to whichever LLM lane serves this user (their saved
+    BYOK pool or TAUT's own configured key); a failure is a 502 so the
+    frontend can simply skip rendering the pills.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.response.strip():
+        raise HTTPException(status_code=400, detail="Response cannot be empty")
+
+    client, _manager = _user_llm_lane(email)
+    conversation = (
+        f"User prompt:\n{req.prompt.strip()[:2000]}\n\n"
+        f"Assistant reply:\n{req.response.strip()[:4000]}"
+    )
+    try:
+        completion = await client.create_completion(
+            model=client.model,
+            messages=[
+                {"role": "system", "content": RECOMMEND_SYSTEM_PROMPT},
+                {"role": "user", "content": conversation},
+            ],
+            reasoning_effort="low",
+        )
+        raw = completion.choices[0].message.content
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Could not generate follow-ups",
+        ) from exc
+    picks = _parse_recommendations(raw)
+    if not picks:
+        raise HTTPException(status_code=502, detail="Could not generate follow-ups")
+    return {"recommendations": picks}
 
 
 @app.post("/api/create_agent/{agent_id}")

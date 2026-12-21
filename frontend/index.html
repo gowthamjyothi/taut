@@ -1144,6 +1144,7 @@
             stopAgentStatePolling(agent_id);
             resetAgentContext();
             clearAgentToolActivity(agent_id);
+            removeRecommendations();
             messages.push({role: "user", content: text});
             agent_conversations.set(agent_id, messages);
             render_agent_messages(messages);
@@ -1151,6 +1152,7 @@
                 "Inspecting workspace, planning, and executing tasks...";
             setAgentRunning(agent_id, true);
             let error_message = "";
+            let completed = false;
 
             try {
                 await nameAgentFromPrompt(agent_id, text);
@@ -1181,7 +1183,6 @@
                 }
 
                 let streaming_message = null;
-                let completed = false;
 
                 const handleEvent = event => {
                     if (!event || typeof event !== "object") return;
@@ -1332,6 +1333,24 @@
                 if (current_agent_id === agent_id) {
                     document.getElementById("agent-run-status").textContent =
                         error_message || stopped_message;
+                }
+            }
+            // A finished run gets the same follow-up pills, under the
+            // agent conversation. Clicking one fills the agent composer
+            // and starts the next run automatically.
+            if (completed && !error_message && current_agent_id === agent_id) {
+                const conversation = agent_conversations.get(agent_id) || [];
+                const lastReply = [...conversation].reverse().find(
+                    message => message.role === "assistant" && message.content
+                );
+                const container = document.querySelector(".agent-messages");
+                if (lastReply && container) {
+                    loadRecommendations({
+                        prompt: text,
+                        response: String(lastReply.content),
+                        anchor: container.lastElementChild,
+                        mode: "agent"
+                    }).catch(() => {});
                 }
             }
         }
@@ -2720,6 +2739,7 @@
                 return;
             }
             chat_streaming = true;
+            removeRecommendations();
             const sendButton = document.querySelector("#panel-chat .chat-composer button");
             sendButton.disabled = true;
             const chat_id = current_chat_id;
@@ -2732,6 +2752,7 @@
             chatBox.append(userMessage, assistantMessage);
             assistantMessage.scrollIntoView({block: "end"});
             const active_link = document.querySelector(".previous-chats a.active");
+            let streamed = "";
             try {
                 const name_response = await fetch(
                     "/api/create_chat_name/" + encodeURIComponent(chat_id),
@@ -2756,7 +2777,6 @@
                 // The reply streams in as markdown: while the model works
                 // a thinking pill shows (with the live status), and each
                 // delta re-renders the accumulated markdown response.
-                let streamed = "";
                 let chat_status_shown = false;
                 await readAgentEventStream(response, event => {
                     if (event.type === "delta") {
@@ -2788,6 +2808,72 @@
             } finally {
                 chat_streaming = false;
                 sendButton.disabled = false;
+            }
+            // Once the reply is complete, suggest the next two messages:
+            // fire-and-forget, so the composer is already usable while
+            // the recommendations load.
+            if (streamed && assistantMessage.isConnected) {
+                loadRecommendations({
+                    prompt: user_prompts,
+                    response: streamed,
+                    anchor: assistantMessage,
+                    mode: "chat"
+                }).catch(() => {});
+            }
+        }
+
+        // --- Follow-up recommendations under each response ---
+        // After a reply finishes streaming, its prompt and text go to
+        // /api/recommend; the two short follow-ups that come back render
+        // as the clickable recomend1 / recomend2 pills under the reply,
+        // and clicking one fills the composer and sends automatically.
+
+        function removeRecommendations()
+        {
+            document.querySelectorAll(".recommend-row").forEach(row => row.remove());
+        }
+
+        async function loadRecommendations({prompt, response, anchor, mode})
+        {
+            removeRecommendations();
+            try {
+                const result = await fetch("/api/recommend", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({prompt, response})
+                });
+                if (!result.ok) return;
+                const data = await result.json();
+                const picks = (data.recommendations || [])
+                    .filter(item => typeof item === "string" && item.trim())
+                    .slice(0, 2);
+                if (!picks.length || !anchor || !anchor.isConnected) return;
+                const row = document.createElement("div");
+                row.className = "recommend-row";
+                picks.forEach((text, index) => {
+                    const pill = document.createElement("div");
+                    pill.className = index === 0 ? "recomend1" : "recomend2";
+                    pill.textContent = text.trim();
+                    pill.title = "Send this follow-up";
+                    pill.onclick = () => {
+                        if (mode === "agent") {
+                            if (!current_agent_id || agent_running.get(current_agent_id)) {
+                                return;
+                            }
+                            document.getElementById("agent-user").value = text.trim();
+                            sendAgent();
+                        } else {
+                            if (chat_streaming) return;
+                            document.getElementById("user").value = text.trim();
+                            send();
+                        }
+                    };
+                    row.append(pill);
+                });
+                anchor.after(row);
+                row.scrollIntoView({block: "end", behavior: "smooth"});
+            } catch (error) {
+                // Recommendations are optional; a failure renders nothing.
             }
         }
 
