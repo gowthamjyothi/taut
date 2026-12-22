@@ -20,6 +20,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -269,6 +270,77 @@ class DaemonApiTests(unittest.IsolatedAsyncioTestCase):
                 400,
             )
 
+    def test_health_returns_503_with_reason_while_engine_not_ready(self):
+        """The daemon must bind and answer /health immediately: 200 only
+        when the engine is truly ready, 503 plus phase/detail otherwise, so
+        the backend can tell a slow boot from a failed one."""
+        engine = SimpleNamespace(
+            health=AsyncMock(
+                return_value={
+                    "ok": False,
+                    "phase": "starting",
+                    "uptime": 0.5,
+                    "tabs": 0,
+                    "viewport": [1280, 800],
+                }
+            ),
+        )
+        with self._client(engine) as client:
+            response = client.get("/health")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json().get("phase"), "starting")
+
+    def test_health_returns_503_with_failure_detail(self):
+        engine = SimpleNamespace(
+            health=AsyncMock(
+                return_value={
+                    "ok": False,
+                    "phase": "failed",
+                    "detail": "Host system is missing dependencies: libnss3.so",
+                }
+            ),
+        )
+        with self._client(engine) as client:
+            response = client.get("/health")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("libnss3.so", response.json().get("detail", ""))
+
+    def test_startup_does_not_block_on_a_slow_engine_start(self):
+        """Regression (Render): engine.start() used to be awaited inside
+        the FastAPI startup handler, so the daemon refused /health for the
+        whole Chromium launch (uvicorn only accepts connections after
+        startup handlers return) and exited with the reason buried when it
+        raised. The engine bootstrap must run in the background."""
+        engine_started = threading.Event()
+        release = threading.Event()
+
+        async def slow_start():
+            engine_started.set()
+            deadline = time.monotonic() + 5
+            while not release.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+
+        engine = SimpleNamespace(
+            start=slow_start,
+            stop=AsyncMock(),
+            health=AsyncMock(
+                return_value={"ok": False, "phase": "starting"}
+            ),
+            profile_dir="/tmp/taut-daemon-test-profile",
+        )
+        app = create_app(engine)
+        entered_at = time.monotonic()
+        try:
+            with TestClient(app) as client:
+                # Startup returned while engine.start is still running.
+                self.assertLess(time.monotonic() - entered_at, 2)
+                self.assertTrue(engine_started.is_set())
+                response = client.get("/health")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json().get("phase"), "starting")
+        finally:
+            release.set()
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -464,6 +536,33 @@ class _AliveDaemonProcess:
         return None
 
 
+class _FakeHealthResponse:
+    def __init__(self, status_code: int, body: dict | None = None):
+        self.status_code = status_code
+        self._body = body or {}
+
+    def json(self):
+        return self._body
+
+
+class _FakeHealthClient:
+    """Stands in for the daemon's httpx.AsyncClient during readiness
+    polling: either answers /health with a fixed report or raises."""
+
+    def __init__(self, response=None, error=None):
+        self.response = response
+        self.error = error
+        self.aclosed = False
+
+    async def get(self, _path, timeout=None):
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+    async def aclose(self):
+        self.aclosed = True
+
+
 class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_fails_soft_when_daemon_dies_without_deadlock(self):
         """Regression: start()'s failure path used to call stop(), which
@@ -522,6 +621,100 @@ class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
         # It waited for the boot instead of returning instantly.
         self.assertGreaterEqual(elapsed, 0.15)
         await service.stop()
+
+    async def test_start_surfaces_engine_failure_detail_over_health(self):
+        """When the daemon reports phase=failed, start() must stop polling
+        immediately and carry the daemon's reason (missing system
+        libraries, bad profile dir, ...) into last_start_error."""
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        fake_client = _FakeHealthClient(
+            response=_FakeHealthResponse(
+                503,
+                {
+                    "ok": False,
+                    "phase": "failed",
+                    "detail": "Host system is missing dependencies: libnss3.so",
+                },
+            )
+        )
+        with (
+            patch(
+                "agents.browser_service.subprocess.Popen",
+                return_value=_AliveDaemonProcess(),
+            ),
+            patch(
+                "agents.browser_service.httpx.AsyncClient",
+                return_value=fake_client,
+            ),
+        ):
+            result = await asyncio.wait_for(service.start(), timeout=5)
+
+        self.assertIs(result, False)
+        self.assertFalse(service.is_running)
+        self.assertIn("Chromium failed to launch", service.last_start_error)
+        self.assertIn("libnss3.so", service.last_start_error)
+        self.assertTrue(fake_client.aclosed)
+
+    async def test_timeout_error_reports_engine_phase(self):
+        """A timeout while the engine is still booting (slow first-run
+        Chromium download) must say so instead of a bare 'timed out'."""
+        from agents.browser_service import (
+            BrowserService,
+            BrowserServiceError,
+        )
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._client = _FakeHealthClient(
+            response=_FakeHealthResponse(
+                503, {"ok": False, "phase": "starting"}
+            )
+        )
+        with patch.object(service, "_start_timeout", return_value=0.5):
+            with self.assertRaises(BrowserServiceError) as ctx:
+                await asyncio.wait_for(service._wait_until_ready(), timeout=5)
+
+        message = str(ctx.exception)
+        self.assertIn("Timed out", message)
+        self.assertIn("process=alive", message)
+        self.assertIn("phase=starting", message)
+
+    async def test_timeout_error_reports_connect_failures(self):
+        from agents.browser_service import (
+            BrowserService,
+            BrowserServiceError,
+        )
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._client = _FakeHealthClient(
+            error=httpx.ConnectError("Connection refused")
+        )
+        with patch.object(service, "_start_timeout", return_value=0.5):
+            with self.assertRaises(BrowserServiceError) as ctx:
+                await asyncio.wait_for(service._wait_until_ready(), timeout=5)
+
+        message = str(ctx.exception)
+        self.assertIn("Timed out", message)
+        self.assertIn("process=alive", message)
+        self.assertIn("ConnectError", message)
+
+    async def test_dead_daemon_error_includes_exit_code_and_stderr(self):
+        from agents.browser_service import (
+            BrowserService,
+            BrowserServiceError,
+        )
+
+        service = BrowserService()
+        service._process = _DeadDaemonProcess()
+        with self.assertRaises(BrowserServiceError) as ctx:
+            await asyncio.wait_for(service._wait_until_ready(), timeout=5)
+
+        message = str(ctx.exception)
+        self.assertIn("exited with code 1", message)
+        self.assertIn("chromium is not installed", message)
 
     async def test_stream_events_wraps_connection_failures(self):
         """A connect failure must surface as BrowserServiceError (the
@@ -632,3 +825,33 @@ class ChromiumAutoInstallTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(attempts), 1)
             installed.assert_not_awaited()
             await engine.stop()
+
+    async def test_failed_launch_is_reported_through_health(self):
+        """After a failed launch the engine must answer /health with
+        phase=failed plus the reason so the backend can surface it."""
+        import tempfile
+
+        from playwright.async_api import Error as PlaywrightError
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            engine = BrowserEngine(Path(temp_dir) / "profile")
+
+            async def fake_launch():
+                raise PlaywrightError(
+                    "Host system is missing dependencies: libnss3.so"
+                )
+
+            with patch.object(engine, "_launch", side_effect=fake_launch):
+                with self.assertRaises(PlaywrightError):
+                    await engine.start()
+
+            report = await engine.health()
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["phase"], "failed")
+            self.assertIn("libnss3.so", report["detail"])
+
+            # stop() resets the state so a later start can retry.
+            await engine.stop()
+            report = await engine.health()
+            self.assertEqual(report["phase"], "idle")
+            self.assertNotIn("detail", report)

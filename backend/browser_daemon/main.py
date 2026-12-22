@@ -41,6 +41,7 @@ def main():
 
     engine = BrowserEngine(profile_dir, viewport=viewport)
     app = create_app(engine)
+    print(f"[browser-daemon] control API on 127.0.0.1:{port}", file=sys.stderr, flush=True)
     uvicorn.run(
         app,
         host="127.0.0.1",

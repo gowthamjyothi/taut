@@ -7,12 +7,18 @@ import posixpath
 from pathlib import Path
 from uuid import uuid4
 
-from storage3.exceptions import StorageException
+import httpx
+from storage3.exceptions import StorageApiError, StorageException
 from taut_mcp.server.tools.files import resolve_path
 
 
 PREFERRED_BUCKETS = ("eai-workspaces", "taut-agent-workspaces")
 CREATE_BUCKET = "taut-agent-workspaces"
+
+# Downloads can hit transient network errors ("Connection reset by peer",
+# read timeouts) that succeed on an immediate retry.
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_RETRY_BASE_DELAY = 1.0
 
 
 class WorkspaceStorageError(RuntimeError):
@@ -81,10 +87,56 @@ class WorkspaceStorage:
         try:
             bucket = self.db.storage.from_(self._ensure_bucket())
             return bucket.download(key)
-        except StorageException as exc:
+        except (
+            StorageException,
+            httpx.HTTPError,
+            ConnectionError,
+            TimeoutError,
+        ) as exc:
+            # storage3 wraps HTTP status errors but lets transport-level
+            # failures (connection reset mid-body, read timeout) escape
+            # raw; wrap both so callers see one error type.
             raise WorkspaceStorageError(
                 f"Supabase download failed for '{key}': {exc}"
             ) from exc
+
+    @staticmethod
+    def _is_transient_download_error(error: WorkspaceStorageError) -> bool:
+        cause = error.__cause__
+        if isinstance(cause, StorageApiError):
+            try:
+                status = int(cause.status)
+            except (TypeError, ValueError):
+                return False
+            return status >= 500 or status == 429
+        if isinstance(
+            cause, (httpx.TransportError, ConnectionError, TimeoutError)
+        ):
+            return True
+        text = str(error).lower()
+        return any(
+            marker in text
+            for marker in (
+                "connection reset",
+                "reset by peer",
+                "timed out",
+                "timeout",
+                "temporarily unavailable",
+                "connection refused",
+            )
+        )
+
+    async def _download_with_retry(self, key: str) -> bytes:
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            try:
+                return await asyncio.to_thread(self._download, key)
+            except WorkspaceStorageError as exc:
+                if (
+                    attempt == DOWNLOAD_ATTEMPTS
+                    or not self._is_transient_download_error(exc)
+                ):
+                    raise
+                await asyncio.sleep(DOWNLOAD_RETRY_BASE_DELAY * attempt)
 
     async def create_checkpoint(
         self,
@@ -169,7 +221,7 @@ class WorkspaceStorage:
             raise WorkspaceStorageError("Stored workspace checkpoint has an invalid key")
 
         try:
-            content = await asyncio.to_thread(self._download, manifest_key)
+            content = await self._download_with_retry(manifest_key)
             manifest = json.loads(content.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise WorkspaceStorageError(
@@ -307,7 +359,7 @@ class WorkspaceStorage:
         }
 
     async def _read_verified_bytes(self, path: str, entry: dict):
-        content = await asyncio.to_thread(self._download, entry["object_key"])
+        content = await self._download_with_retry(entry["object_key"])
         if hashlib.sha256(content).hexdigest() != entry["sha256"]:
             raise WorkspaceStorageError(f"Stored workspace file '{path}' failed integrity check")
         return content

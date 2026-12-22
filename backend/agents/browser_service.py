@@ -139,8 +139,10 @@ class BrowserService:
 
     async def _wait_until_ready(self):
         deadline = time.monotonic() + self._start_timeout()
+        last_health_detail = ""
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
+                exit_code = self._process.poll()
                 details = b""
                 if self._process.stderr:
                     try:
@@ -155,16 +157,41 @@ class BrowserService:
                         details = b""
                 message = details.decode("utf-8", errors="replace").strip()
                 raise BrowserServiceError(
-                    "Browser daemon failed to start"
+                    f"Browser daemon exited with code {exit_code}"
                     + (f": {message[-1500:]}" if message else "")
                 )
             try:
-                response = await self._client.get("/health")
-                if response.status_code == 200:
-                    return
-            except httpx.HTTPError:
+                response = await self._client.get(
+                    "/health", timeout=httpx.Timeout(5.0, connect=2.0)
+                )
+            except httpx.HTTPError as exc:
+                last_health_detail = f"{type(exc).__name__}: {exc}"
                 await asyncio.sleep(0.3)
-        raise BrowserServiceError("Timed out waiting for the browser daemon")
+                continue
+            if response.status_code == 200:
+                return
+            # The daemon is up but its engine is not ready: ask it why.
+            try:
+                report = response.json()
+            except ValueError:
+                report = {}
+            if not isinstance(report, dict):
+                report = {}
+            phase = report.get("phase", "unknown")
+            if phase == "failed":
+                raise BrowserServiceError(
+                    "Chromium failed to launch"
+                    + (f": {str(report.get('detail', ''))[-1000:]}" if report.get("detail") else "")
+                )
+            last_health_detail = f"engine phase={phase}"
+            await asyncio.sleep(0.3)
+        alive = self._process.poll() is None
+        raise BrowserServiceError(
+            "Timed out waiting for the browser daemon"
+            + f" (process={'alive' if alive else 'dead'}"
+            + (f"; {last_health_detail}" if last_health_detail else "")
+            + ")"
+        )
 
     @staticmethod
     def _free_port() -> int:

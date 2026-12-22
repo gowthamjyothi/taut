@@ -50,6 +50,26 @@ GMAIL_URL = "https://mail.google.com/mail/"
 GMAIL_COMPOSE_URL = "https://mail.google.com/mail/?view=cm&fs=1&tf=1"
 
 
+def _log(message: str):
+    """Phase diagnostics on stderr: the backend's fail-soft error message
+    (and the Render log tail) shows exactly where a boot went wrong."""
+    print(f"[browser-daemon] {message}", file=sys.stderr, flush=True)
+
+
+def _browsers_path_hint() -> str:
+    """Where Playwright looks for its downloaded browsers on this host."""
+    override = os.getenv("PLAYWRIGHT_BROWSERS_PATH")
+    if override:
+        return override
+    if sys.platform == "win32":
+        return os.path.join(
+            os.getenv("LOCALAPPDATA", ""), "ms-playwright"
+        )
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Caches/ms-playwright")
+    return os.path.expanduser("~/.cache/ms-playwright")
+
+
 class BrowserError(RuntimeError):
     pass
 
@@ -159,9 +179,19 @@ _READ_ELEMENTS_JS = """
 class BrowserEngine:
     """Owns the Chromium instance, its tabs, and the screencast bus."""
 
+    # Engine lifecycle states surfaced through /health so the backend
+    # can tell "still booting" (a slow first-run Chromium download) apart
+    # from "failed with this reason" without scraping stderr.
+    STATE_IDLE = "idle"
+    STATE_STARTING = "starting"
+    STATE_READY = "ready"
+    STATE_FAILED = "failed"
+
     def __init__(self, profile_dir: str | Path, viewport=DEFAULT_VIEWPORT):
         self.profile_dir = Path(profile_dir)
         self.viewport = viewport
+        self._state = self.STATE_IDLE
+        self._start_error = ""
         self._playwright = None
         self._context = None
         self._tabs: dict[str, _Tab] = {}
@@ -178,21 +208,40 @@ class BrowserEngine:
     async def start(self):
         if self._context is not None:
             return
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self._playwright = await async_playwright().start()
+        self._state = self.STATE_STARTING
+        self._start_error = ""
         try:
-            await self._launch()
-        except PlaywrightError as exc:
-            if "Executable doesn't exist" not in str(exc):
-                raise
-            # First boot on a host whose build never downloaded Chromium
-            # (for example a Render service whose dashboard build command
-            # predates the browser, or a browser cache that did not carry
-            # over). Download it now, then retry the launch once. The app
-            # server starts this daemon in the background, so a slow
-            # download delays only browser features, never the port.
-            await self._install_chromium()
-            await self._launch()
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
+            _log(
+                f"engine booting: browsers_path={_browsers_path_hint()} "
+                f"profile={self.profile_dir}"
+            )
+            self._playwright = await async_playwright().start()
+            try:
+                await self._launch()
+            except PlaywrightError as exc:
+                if "Executable doesn't exist" not in str(exc):
+                    raise
+                # First boot on a host whose build never downloaded
+                # Chromium (for example a Render service whose dashboard
+                # build command predates the browser, or a browser cache
+                # that did not carry over). Download it now, then retry
+                # the launch once. The app server starts this daemon in
+                # the background, so a slow download delays only browser
+                # features, never the port.
+                _log(f"chromium executable missing: {exc}")
+                await self._install_chromium()
+                await self._launch()
+        except Exception as exc:
+            self._mark_failed(exc)
+            raise
+        self._state = self.STATE_READY
+        _log("engine ready")
+
+    def _mark_failed(self, exc: Exception):
+        self._state = self.STATE_FAILED
+        self._start_error = str(exc)
+        _log(f"engine failed to start: {exc}")
 
     async def _launch(self):
         args = ["--disable-dev-shm-usage", "--disable-gpu"]
@@ -240,6 +289,8 @@ class BrowserEngine:
     async def stop(self):
         context, playwright = self._context, self._playwright
         self._context, self._playwright = None, None
+        self._state = self.STATE_IDLE
+        self._start_error = ""
         for tab_id in list(self._tabs):
             await self._detach_tab(tab_id)
         if context is not None:
@@ -867,9 +918,13 @@ class BrowserEngine:
         return {"ok": True}
 
     async def health(self):
-        return {
+        report = {
             "ok": self.running,
+            "phase": self._state,
             "uptime": round(time.monotonic() - self._started_at, 1),
             "tabs": len(self._tabs),
             "viewport": list(self.viewport),
         }
+        if self._state == self.STATE_FAILED:
+            report["detail"] = self._start_error[-1000:]
+        return report

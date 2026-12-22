@@ -13,15 +13,20 @@ import asyncio
 import json
 import os
 import sys
+import traceback
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from browser_daemon.engine import BrowserEngine
 
 TOKEN = os.getenv("TAUT_BROWSER_CONTROL_TOKEN", "")
 HEARTBEAT_SECONDS = 5.0
+# After an engine failure the daemon keeps serving /health (503 with the
+# failure reason) for this long so the backend can read it, then exits so
+# a dead engine never lingers as an orphan if the backend itself died.
+ENGINE_FAILURE_EXIT_SECONDS = 120.0
 
 
 def log(message: str):
@@ -47,24 +52,54 @@ class ControlRequest(BaseModel):
 
 def create_app(engine: BrowserEngine) -> FastAPI:
     app = FastAPI(title="TAUT Browser Daemon", docs_url=None, redoc_url=None)
+    _bootstrap_tasks: set = set()
 
     def require_token(request: Request):
         header = request.headers.get("authorization", "")
         if not TOKEN or header != f"Bearer {TOKEN}":
             raise HTTPException(status_code=401, detail="Invalid daemon token")
 
+    async def _bootstrap_engine():
+        try:
+            await engine.start()
+            log(f"engine ready, profile={engine.profile_dir}")
+        except Exception as exc:
+            # Keep serving /health (503 + reason) so the backend can
+            # surface *why* Chromium could not launch; exit later so a
+            # dead engine cannot outlive the backend that owns it.
+            log(f"engine bootstrap failed: {exc}")
+            traceback.print_exc(file=sys.stderr)
+            await asyncio.sleep(ENGINE_FAILURE_EXIT_SECONDS)
+            sys.stderr.flush()
+            os._exit(1)
+
     @app.on_event("startup")
     async def _start():
-        await engine.start()
-        log(f"engine ready, profile={engine.profile_dir}")
+        # Never await engine.start() here: uvicorn only accepts connections
+        # after startup handlers return (and exits the process when one
+        # raises), so an awaited engine start would leave /health refusing
+        # connections for the whole Chromium launch — or kill the daemon
+        # with the reason buried in uvicorn's startup-failure exit.
+        task = asyncio.create_task(_bootstrap_engine())
+        _bootstrap_tasks.add(task)
+        task.add_done_callback(_bootstrap_tasks.discard)
 
     @app.on_event("shutdown")
     async def _stop():
+        for task in list(_bootstrap_tasks):
+            task.cancel()
         await engine.stop()
 
     @app.get("/health")
     async def health():
-        return await engine.health()
+        report = await engine.health()
+        if not report.get("ok"):
+            # 503 + body tells the backend whether the engine is still
+            # booting (slow first-run Chromium download) or failed for
+            # this exact reason (missing system libraries, bad profile
+            # directory, ...). 200 is reserved for "ready to serve".
+            return JSONResponse(status_code=503, content=report)
+        return report
 
     @app.post("/action")
     async def action(payload: ActionRequest, _: None = Depends(require_token)):
