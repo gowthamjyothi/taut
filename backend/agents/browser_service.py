@@ -38,6 +38,7 @@ class BrowserService:
         self.port: int | None = None
         self.token: str | None = None
         self.last_start_error: str = ""
+        self._ready = asyncio.Event()
         self._starting: asyncio.Lock = asyncio.Lock()
 
     @staticmethod
@@ -104,6 +105,7 @@ class BrowserService:
                 timeout=httpx.Timeout(60.0, connect=3.0),
             )
             self.last_start_error = ""
+            self._ready.clear()
             try:
                 await self._wait_until_ready()
             except (BrowserServiceError, OSError, httpx.HTTPError) as exc:
@@ -115,12 +117,25 @@ class BrowserService:
                 self.last_start_error = str(exc)
                 await self._teardown()
                 return False
+            self._ready.set()
             return True
 
     async def ensure_started(self):
-        if not self.is_running:
-            return await self.start()
-        return True
+        if self._process is not None and self._process.poll() is None:
+            if self._ready.is_set():
+                return True
+            # The process being alive is not the same as the daemon
+            # being ready: on first boot the daemon stays unbound for
+            # as long as Chromium takes to download and launch. Let the
+            # in-flight start conclude (success or failure) instead of
+            # racing its port.
+            if self._starting.locked():
+                async with self._starting:
+                    pass
+            if self._ready.is_set():
+                return True
+            # The in-flight start failed; fall through and retry once.
+        return await self.start()
 
     async def _wait_until_ready(self):
         deadline = time.monotonic() + self._start_timeout()
@@ -185,6 +200,7 @@ class BrowserService:
         guarantee no concurrent start/stop), so unlike :meth:`stop`
         this never takes the lock.
         """
+        self._ready.clear()
         client, self._client = self._client, None
         if client is not None:
             try:
@@ -253,18 +269,31 @@ class BrowserService:
         """Yield daemon SSE events as parsed dicts (heartbeats skipped)."""
         if self._client is None or not self.is_running:
             raise BrowserServiceError("The browser daemon is not running")
-        async with self._client.stream("GET", "/screencast", timeout=None) as response:
-            if response.status_code != 200:
-                raise BrowserServiceError("The browser screencast is unavailable")
-            event = ""
-            async for line in response.aiter_lines():
-                if line.startswith("data: "):
-                    event = line[6:]
-                elif not line.strip() and event:
-                    import json
+        try:
+            async with self._client.stream(
+                "GET", "/screencast", timeout=None
+            ) as response:
+                if response.status_code != 200:
+                    raise BrowserServiceError(
+                        "The browser screencast is unavailable"
+                    )
+                event = ""
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        event = line[6:]
+                    elif not line.strip() and event:
+                        import json
 
-                    yield json.loads(event)
-                    event = ""
+                        yield json.loads(event)
+                        event = ""
+        except httpx.HTTPError as exc:
+            # Surface connect/read failures as the service's own error
+            # type so routes emit a graceful SSE error event instead of
+            # an unhandled ASGI traceback (seen on Render when a request
+            # raced the daemon's first-boot Chromium download).
+            raise BrowserServiceError(
+                f"The browser screencast is unavailable: {exc}"
+            ) from exc
 
     def connection_env(self) -> dict:
         """Env vars for the per-run MCP subprocess browser tools."""

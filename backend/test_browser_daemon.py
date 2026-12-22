@@ -28,6 +28,8 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import httpx  # noqa: E402
+
 from browser_daemon.engine import (  # noqa: E402
     BrowserEngine,
     _collapse,
@@ -442,6 +444,26 @@ class _DeadDaemonProcess:
         return 1
 
 
+class _AliveDaemonProcess:
+    """A daemon subprocess that is up but not yet serving HTTP (its
+    Chromium may still be downloading on first boot)."""
+
+    def __init__(self):
+        self.stderr = io.BytesIO()
+
+    def poll(self):
+        return None
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return None
+
+
 class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_fails_soft_when_daemon_dies_without_deadlock(self):
         """Regression: start()'s failure path used to call stop(), which
@@ -472,6 +494,57 @@ class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
         # The lock must have been released: stop() completes promptly.
         await asyncio.wait_for(service.stop(), timeout=5)
         self.assertFalse(service.is_running)
+
+    async def test_ensure_started_waits_for_in_flight_first_boot(self):
+        """Regression (Render): a request arriving while the daemon's
+        first boot is still downloading Chromium used to pass the
+        process-alive check, then fail connecting to the unbound port.
+        It must wait for the in-flight start to conclude instead."""
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.clear()
+
+        async def in_flight_start():
+            async with service._starting:
+                await asyncio.sleep(0.2)
+                service._ready.set()
+
+        task = asyncio.create_task(in_flight_start())
+        await asyncio.sleep(0)  # let the in-flight start take the lock
+        started_at = time.time()
+        result = await asyncio.wait_for(service.ensure_started(), timeout=5)
+        elapsed = time.time() - started_at
+        await task
+
+        self.assertIs(result, True)
+        # It waited for the boot instead of returning instantly.
+        self.assertGreaterEqual(elapsed, 0.15)
+        await service.stop()
+
+    async def test_stream_events_wraps_connection_failures(self):
+        """A connect failure must surface as BrowserServiceError (the
+        routes emit a graceful SSE error event) instead of an unhandled
+        httpx traceback in the ASGI app."""
+        from agents.browser_service import (
+            BrowserService,
+            BrowserServiceError,
+        )
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = httpx.AsyncClient(
+            base_url="http://127.0.0.1:9",
+            timeout=httpx.Timeout(2.0, connect=1.0),
+        )
+        try:
+            with self.assertRaises(BrowserServiceError):
+                async for _event in service.stream_events():
+                    pass
+        finally:
+            await service.stop()
 
     async def test_app_startup_handler_does_not_await_the_browser(self):
         """Regression: the startup handler awaited browser_service.start()
