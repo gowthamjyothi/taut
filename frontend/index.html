@@ -110,7 +110,11 @@
                         <button class="close-btn" onclick="close_chat(event)">X</button>
                     </div>
 
-                    <div class="window-tab" id="tab-browser" onclick="switch_tab('browser')">
+                    <div class="window-tab" id="tab-preview" onclick="switch_tab('preview')">
+                        <span>Preview</span>
+                    </div>
+
+                    <div class="window-tab" id="tab-browser" onclick="openChatBrowser()">
                         <span>Browser</span>
                     </div>
 
@@ -141,7 +145,7 @@
                 </div>
 
                 <!-- Panel 2: Preview of the HTML files the chat builds -->
-                <div class="tab-panel browser-tabs" id="panel-browser">
+                <div class="tab-panel browser-tabs" id="panel-preview">
                     <div class="window-body">
                         <div class="chat-preview-panel">
                             <div class="chat-preview-toolbar">
@@ -157,6 +161,77 @@
                                 src="about:blank"></iframe>
                             <p class="chat-preview-hint" id="chat-preview-hint">HTML files the assistant builds in this chat are previewed here.</p>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Panel: the live shared Chromium browser and its agent.
+                     Different from the Preview tab: this drives the real
+                     headless browser (any public URL, persistent logins)
+                     and the browser agent chat runs on the same session.
+                     Its messages are saved with this chat (role='browser'). -->
+                <div class="tab-panel" id="panel-browser">
+                    <div class="window-body">
+                        <section class="live-browser-panel" id="chat-live-browser-panel">
+                            <div class="live-browser-heading">
+                                <h3>Live browser</h3>
+                                <span class="live-browser-status" id="chat-live-browser-status" role="status" aria-live="polite">Idle</span>
+                            </div>
+                            <div class="live-browser-tabs-row">
+                                <div class="live-browser-tabs" id="chat-live-browser-tabs"></div>
+                            </div>
+                            <form class="live-browser-urlbar" onsubmit="openChatBrowserUrl(); return false">
+                                <input
+                                    id="chat-live-browser-url"
+                                    type="text"
+                                    placeholder="Open a public URL (https://…)"
+                                    spellcheck="false" />
+                                <button type="submit">Open</button>
+                            </form>
+                            <div class="live-browser-view" id="chat-live-browser-view">
+                                <img
+                                    id="chat-live-browser-frame"
+                                    alt="Live browser view"
+                                    src=""
+                                    onclick="chatLiveBrowserClick(event)"
+                                    onwheel="chatLiveBrowserWheel(event)" />
+                                <div class="live-browser-empty" id="chat-live-browser-empty">
+                                    The browser is idle. Open any URL above, or ask the browser agent below — it opens, reads, and clicks pages for you.
+                                </div>
+                            </div>
+                            <div class="live-browser-typing">
+                                <input
+                                    id="chat-live-browser-type"
+                                    type="text"
+                                    placeholder="Type text into the page (select an input on the page first)"
+                                    onkeydown="if (event.key === 'Enter') { chatLiveBrowserType(); return false; }" />
+                                <button type="button" onclick="chatLiveBrowserType()">Type</button>
+                                <button type="button" class="live-browser-key" data-key="Enter" onclick="chatLiveBrowserKey('Enter')">↵</button>
+                                <button type="button" class="live-browser-key" data-key="Tab" onclick="chatLiveBrowserKey('Tab')">⇥</button>
+                                <button type="button" class="live-browser-key" data-key="Backspace" onclick="chatLiveBrowserKey('Backspace')">⌫</button>
+                                <button type="button" class="live-browser-key" data-key="Escape" onclick="chatLiveBrowserKey('Escape')">Esc</button>
+                            </div>
+                            <p class="live-browser-hint">Click the view to click the page, scroll with the wheel, type above — the same Chromium session the agent window uses, so logins persist.</p>
+                        </section>
+                        <!-- Browser agent chat (chat window): talks to the chat
+                             browser agent endpoint with the full browser tool
+                             set, so it acts as another browser for the user. -->
+                        <section class="browser-agent-panel" id="chat-browser-agent-panel">
+                            <div class="browser-agent-heading">
+                                <h3>Browser agent</h3>
+                            </div>
+                            <p class="browser-agent-hint">
+                                Give the browser agent a URL or a task: it opens pages in the live browser above, reads and clicks through them, and reports what it finds — including loopholes. Its messages are saved with this chat.
+                            </p>
+                            <p class="browser-agent-status" id="chat-browser-agent-status" role="status" aria-live="polite"></p>
+                            <div class="browser-agent-messages" id="chat-browser-agent-messages"></div>
+                            <form class="browser-agent-composer" onsubmit="return false">
+                                <textarea
+                                    id="chat-browser-agent-input"
+                                    rows="2"
+                                    placeholder="Ask the browser agent, for example: open https://example.com and summarize it"></textarea>
+                                <button type="button" id="chat-browser-agent-send" onclick="sendChatBrowserAgentMessage()">Send</button>
+                            </form>
+                        </section>
                     </div>
                 </div>
 
@@ -3158,6 +3233,328 @@
             } catch (_) {}
         }
 
+        // --- Chat window Browser tab ------------------------------------------
+        // The same shared Chromium, chat-scoped: the chat window's Browser
+        // tab streams the daemon over /api/browser/* (no agent needed) and
+        // the browser agent text area talks to /api/chat/{id}/browser_agent.
+        // The Browser tab is separate from the Preview tab: this one is a
+        // real browser for any public URL, with a persistent login profile.
+
+        let chat_live_browser_source = null;
+        let chat_live_browser_tabs = [];
+        let chat_browser_agent_running = false;
+        let chat_browser_agent_loaded_chat = null;
+
+        function openChatBrowser()
+        {
+            switch_tab("browser");
+            connectChatLiveBrowser();
+            if (current_chat_id) loadChatBrowserAgentHistory(current_chat_id);
+        }
+
+        function connectChatLiveBrowser()
+        {
+            if (chat_live_browser_source) return;
+            setChatLiveBrowserStatus("Connecting\u2026");
+            const source = new EventSource("/api/browser/stream");
+            chat_live_browser_source = source;
+            source.onmessage = (message) => {
+                let event;
+                try { event = JSON.parse(message.data); } catch (_) { return; }
+                if (event.type === "frame") {
+                    if (event.tab_id) showChatLiveBrowserFrame(event);
+                } else if (event.type === "tabs") {
+                    chat_live_browser_tabs = event.tabs || [];
+                    renderChatLiveBrowserTabs();
+                    setChatLiveBrowserStatus("Live");
+                } else if (event.type === "navigation") {
+                    setChatLiveBrowserStatus("Opening " + (event.url || ""));
+                } else if (event.type === "error") {
+                    setChatLiveBrowserStatus(event.detail || "Browser stream error");
+                } else if (event.type === "closed") {
+                    setChatLiveBrowserStatus("Browser closed");
+                }
+            };
+            source.onerror = () => {
+                setChatLiveBrowserStatus("Reconnecting\u2026");
+            };
+        }
+
+        function disconnectChatLiveBrowser()
+        {
+            if (chat_live_browser_source) {
+                chat_live_browser_source.close();
+                chat_live_browser_source = null;
+            }
+            chat_live_browser_tabs = [];
+            const frame = document.getElementById("chat-live-browser-frame");
+            const empty = document.getElementById("chat-live-browser-empty");
+            if (frame) frame.removeAttribute("src");
+            if (empty) empty.hidden = false;
+            renderChatLiveBrowserTabs();
+            setChatLiveBrowserStatus("Idle");
+        }
+
+        function setChatLiveBrowserStatus(text)
+        {
+            const status = document.getElementById("chat-live-browser-status");
+            if (status) status.textContent = text;
+        }
+
+        function showChatLiveBrowserFrame(event)
+        {
+            const frame = document.getElementById("chat-live-browser-frame");
+            const empty = document.getElementById("chat-live-browser-empty");
+            if (!frame) return;
+            if (event.jpeg) {
+                frame.src = "data:image/jpeg;base64," + event.jpeg;
+                if (empty) empty.hidden = true;
+            }
+        }
+
+        function renderChatLiveBrowserTabs()
+        {
+            const container = document.getElementById("chat-live-browser-tabs");
+            if (!container) return;
+            container.innerHTML = "";
+            for (const tab of chat_live_browser_tabs) {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "live-browser-tab" + (tab.active ? " active" : "");
+                const isPreview = (tab.label || "").startsWith("preview:");
+                const label = tab.label === "gmail" ? "Gmail"
+                    : isPreview ? "Preview"
+                    : tab.label === "search" ? "Search"
+                    : tab.label === "browse" ? (tab.title || "Browse")
+                    : (tab.title || tab.label || "Tab");
+                chip.textContent = label.slice(0, 24);
+                chip.title = `${tab.label} \u2014 ${tab.url}`;
+                if (tab.active) chip.title += " (active)";
+                chip.onclick = () => switchChatLiveBrowserTab(tab.tab_id);
+                const close = document.createElement("span");
+                close.className = "live-browser-tab-close";
+                close.textContent = "\u00d7";
+                close.onclick = (event) => {
+                    event.stopPropagation();
+                    closeChatLiveBrowserTab(tab.tab_id);
+                };
+                chip.appendChild(close);
+                container.appendChild(chip);
+            }
+        }
+
+        async function chatLiveBrowserControl(payload)
+        {
+            if (!chat_live_browser_source) return;
+            try {
+                await fetch("/api/browser/control", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify(payload),
+                });
+            } catch (_) {}
+        }
+
+        function chatLiveBrowserClick(event)
+        {
+            const frame = document.getElementById("chat-live-browser-frame");
+            if (!frame || !frame.clientWidth || !frame.clientHeight) return;
+            const x = Math.round(event.offsetX * 1280 / frame.clientWidth);
+            const y = Math.round(event.offsetY * 800 / frame.clientHeight);
+            chatLiveBrowserControl({kind: "click", x, y});
+        }
+
+        function chatLiveBrowserWheel(event)
+        {
+            event.preventDefault();
+            chatLiveBrowserControl({kind: "scroll", dx: Math.round(event.deltaX), dy: Math.round(event.deltaY)});
+        }
+
+        async function chatLiveBrowserType()
+        {
+            const input = document.getElementById("chat-live-browser-type");
+            if (!input || !input.value) return;
+            await chatLiveBrowserControl({kind: "type", text: input.value});
+            input.value = "";
+        }
+
+        function chatLiveBrowserKey(key)
+        {
+            chatLiveBrowserControl({kind: "key", key});
+        }
+
+        async function openChatBrowserUrl()
+        {
+            const input = document.getElementById("chat-live-browser-url");
+            const url = (input.value || "").trim();
+            if (!url) return;
+            let target = url;
+            if (!/^https?:\/\//i.test(target)) target = "https://" + target;
+            setChatLiveBrowserStatus("Opening " + target);
+            try {
+                const response = await fetch("/api/browser/open", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({url: target}),
+                });
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Could not open the URL"));
+                }
+                input.value = "";
+            } catch (error) {
+                setChatLiveBrowserStatus(error.message || "Could not open the URL");
+            }
+        }
+
+        async function switchChatLiveBrowserTab(tab_id)
+        {
+            try {
+                await fetch("/api/browser/tabs", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({action: "switch", tab_id}),
+                });
+            } catch (_) {}
+        }
+
+        async function closeChatLiveBrowserTab(tab_id)
+        {
+            try {
+                await fetch("/api/browser/tabs", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({action: "close", tab_id}),
+                });
+            } catch (_) {}
+        }
+
+        // --- Chat window browser agent chat -----------------------------------
+        // The text area under the live browser: it talks to the chat browser
+        // agent endpoint with the full browser toolset, streams its reply,
+        // and its messages are saved with the chat (role='browser').
+
+        function setChatBrowserAgentRunning(running)
+        {
+            chat_browser_agent_running = running;
+            const sendButton = document.getElementById("chat-browser-agent-send");
+            if (sendButton) sendButton.disabled = running;
+        }
+
+        function renderChatBrowserAgentMessage(message)
+        {
+            const box = document.getElementById("chat-browser-agent-messages");
+            if (!box) return null;
+            const entry = document.createElement("div");
+            entry.className = "browser-agent-message "
+                + (message.role === "user" ? "browser-agent-user" : "browser-agent-assistant");
+            if (message.role === "user") {
+                entry.textContent = message.content;
+            } else {
+                entry.classList.add("markdown-body");
+                entry.innerHTML = renderMarkdown(message.content || "");
+            }
+            box.append(entry);
+            entry.scrollIntoView({block: "end", behavior: "smooth"});
+            return entry;
+        }
+
+        async function loadChatBrowserAgentHistory(chat_id, force = false)
+        {
+            const box = document.getElementById("chat-browser-agent-messages");
+            if (!box) return;
+            if (!force && chat_browser_agent_loaded_chat === chat_id) return;
+            chat_browser_agent_loaded_chat = chat_id;
+            box.replaceChildren();
+            const status = document.getElementById("chat-browser-agent-status");
+            if (status) status.textContent = "";
+            try {
+                const response = await fetch(
+                    "/api/chat/" + encodeURIComponent(chat_id) + "/browser_agent"
+                );
+                if (!response.ok) return;
+                const data = await response.json();
+                for (const message of data.messages || []) {
+                    renderChatBrowserAgentMessage(message);
+                }
+            } catch (error) {
+                console.error("Could not load the browser agent history:", error);
+            }
+        }
+
+        async function runChatBrowserAgent(prompt)
+        {
+            if (!current_chat_id || chat_browser_agent_running) return;
+            const chat_id = current_chat_id;
+            const status = document.getElementById("chat-browser-agent-status");
+            setChatBrowserAgentRunning(true);
+            let liveEntry = null;
+            let streamed = "";
+            try {
+                if (prompt) {
+                    renderChatBrowserAgentMessage({role: "user", content: prompt});
+                }
+                if (status) status.textContent = "Starting the browser agent...";
+                connectChatLiveBrowser();
+                const response = await fetch(
+                    "/api/chat/" + encodeURIComponent(chat_id) + "/browser_agent",
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({user_prompt: prompt, effort: "medium"})
+                    }
+                );
+                if (!response.ok) {
+                    throw new Error(await getErrorMessage(response, "Browser agent request failed"));
+                }
+                await readAgentEventStream(response, event => {
+                    if (!event || typeof event !== "object") return;
+                    if (event.type === "status") {
+                        if (event.text && status) status.textContent = event.text;
+                    } else if (event.type === "browser_agent_delta") {
+                        streamed += event.text || "";
+                        if (!liveEntry) {
+                            liveEntry = document.createElement("div");
+                            liveEntry.className =
+                                "browser-agent-message browser-agent-assistant markdown-body";
+                            document.getElementById("chat-browser-agent-messages").append(liveEntry);
+                        }
+                        liveEntry.innerHTML = renderMarkdown(streamed);
+                        liveEntry.scrollIntoView({block: "end"});
+                    } else if (event.type === "browser_agent_message") {
+                        if (liveEntry) liveEntry.remove();
+                        liveEntry = null;
+                        streamed = "";
+                        renderChatBrowserAgentMessage({
+                            role: "assistant",
+                            content: event.content,
+                        });
+                        if (status) status.textContent = "Browser agent finished.";
+                    } else if (event.type === "error") {
+                        throw new Error(event.message || "Browser agent failed");
+                    }
+                });
+            } catch (error) {
+                if (liveEntry) liveEntry.remove();
+                const entry = document.createElement("div");
+                entry.className = "browser-agent-message browser-agent-error";
+                entry.textContent = error.message || "Browser agent failed";
+                document.getElementById("chat-browser-agent-messages").append(entry);
+                if (status) status.textContent = "";
+            } finally {
+                setChatBrowserAgentRunning(false);
+            }
+        }
+
+        async function sendChatBrowserAgentMessage()
+        {
+            if (!current_chat_id || chat_browser_agent_running) return;
+            const input = document.getElementById("chat-browser-agent-input");
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = "";
+            await runChatBrowserAgent(text);
+        }
+
         function refreshAgentPreview(agent_id)
         {
             if (current_agent_id !== agent_id) return;
@@ -3465,6 +3862,7 @@
             current_chat_id = chat_id;
             document.getElementById("agentWindow").style.display = "none";
             disconnectLiveBrowser();
+            disconnectChatLiveBrowser();
 
             if (updateUrl) {
                 window.history.pushState({}, "", "/chat/" + encodeURIComponent(chat_id));
@@ -3497,10 +3895,13 @@
             const data = await res.json();
             render_chat_messages(data.messages);
             await load_chat_files();
+            // The Browser tab's agent conversation is per chat: reset the
+            // loaded marker so opening the tab fetches this chat's history.
+            await loadChatBrowserAgentHistory(chat_id, true);
         }
 
-        // --- Chat file preview (Browser tab) ---
-        // HTML files the chat builds render in the chat window's Browser
+        // --- Chat file preview (Preview tab) ---
+        // HTML files the chat builds render in the chat window's Preview
         // tab: /chat_preview/{chat_id}/{token}/{path} serves them inline
         // from temporary memory, and relative assets such as styles.css
         // resolve inside the same URL tree. The iframe is sandboxed so the
@@ -3536,7 +3937,7 @@
             const frame = document.getElementById("chat-preview-frame");
             const openLink = document.getElementById("chat-preview-open");
             const hint = document.getElementById("chat-preview-hint");
-            const tab = document.getElementById("tab-browser");
+            const tab = document.getElementById("tab-preview");
             if (!select || !frame || !hint) return;
             const previouslySelected = select.value;
             select.replaceChildren();
@@ -3566,7 +3967,7 @@
             hint.textContent = "Previewing " + select.value
                 + " \u00b7 served from the files this chat built";
             loadChatPreview();
-            if (autoShow) switch_tab("browser");
+            if (autoShow) switch_tab("preview");
         }
 
         function render_chat_files(files, preview_token, live = false)
@@ -3661,6 +4062,10 @@
             document.getElementById("chromeWindow").style.display = "none";
             updateHomeVisibility();
             current_chat_id = null;
+            disconnectChatLiveBrowser();
+            chat_browser_agent_loaded_chat = null;
+            const browserMessages = document.getElementById("chat-browser-agent-messages");
+            if (browserMessages) browserMessages.replaceChildren();
             render_chat_files([]);
 
             const all_links = document.querySelectorAll(".history-list a");

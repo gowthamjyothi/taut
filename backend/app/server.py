@@ -923,6 +923,7 @@ async def _chat_stream(req, email, client, byok=False):
         .select("chat_id, chat_name, role, content")
         .eq("chat_id", req.chat_id)
         .eq("email", email)
+        .eq("role", "user")
         .limit(1)
         .execute()
     )
@@ -1091,6 +1092,7 @@ def load_chats(request: Request):
         sup.table("taut_chats")
         .select("chat_id", "chat_name")
         .eq("email", email)
+        .eq("role", "user")
         .execute()
     )
     chat_data=[]
@@ -1117,6 +1119,7 @@ def get_chat(chat_id: str, request: Request):
         .select("role, content")
         .eq("chat_id", chat_id)
         .eq("email", email)
+        .eq("role", "user")
         .limit(1)
         .execute()
     )
@@ -1141,6 +1144,148 @@ def _chat_owned_by(chat_id: str, email: str) -> bool:
         .execute()
     )
     return bool(result.data)
+
+
+# --- Chat window browser agent -------------------------------------------
+# The chat's Browser tab talks to the same browser agent lane the agent
+# window has, but chat-scoped: its conversation is persisted in taut_chats
+# under the SAME chat uuid with role='browser' (not 'user'), so the table
+# keeps one row per chat per lane and the main chat queries above stay
+# untouched (they read only the role='user' row).
+
+def _chat_browser_messages(content) -> list[dict]:
+    """Parse the role='browser' row's content into chat messages."""
+    if isinstance(content, list):
+        messages = content
+    elif isinstance(content, str) and content:
+        try:
+            messages = json.loads(content)
+        except json.JSONDecodeError:
+            return []
+    else:
+        return []
+    if not isinstance(messages, list):
+        return []
+    return [
+        {
+            "role": message.get("role") if message.get("role") in {"user", "assistant"} else "assistant",
+            "content": message.get("content") or "",
+        }
+        for message in messages
+        if isinstance(message, dict) and message.get("content")
+    ]
+
+
+def _load_chat_browser_history(chat_id: str, email: str) -> list[dict]:
+    result = (
+        sup.table("taut_chats")
+        .select("content")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .eq("role", "browser")
+        .limit(1)
+        .execute()
+    )
+    if not result.data:
+        return []
+    return _chat_browser_messages(result.data[0].get("content"))
+
+
+def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
+    """Insert or update the chat's role='browser' row (best effort)."""
+    content = json.dumps(
+        [
+            {
+                "role": message.get("role"),
+                "content": message.get("content"),
+            }
+            for message in conversation
+            if isinstance(message, dict)
+            and message.get("role") in {"user", "assistant"}
+            and message.get("content")
+        ],
+        ensure_ascii=False,
+    )
+    updated = (
+        sup.table("taut_chats")
+        .update({"content": content})
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .eq("role", "browser")
+        .select("chat_id")
+        .execute()
+    )
+    if updated.data:
+        return
+    # First browser message for this chat: insert the row, carrying the
+    # chat's name so the table stays readable.
+    name_result = (
+        sup.table("taut_chats")
+        .select("chat_name")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .eq("role", "user")
+        .limit(1)
+        .execute()
+    )
+    chat_name = (
+        name_result.data[0].get("chat_name") if name_result.data else None
+    ) or "New Chat"
+    sup.table("taut_chats").insert({
+        "chat_id": chat_id,
+        "chat_name": chat_name,
+        "role": "browser",
+        "content": content,
+        "email": email,
+    }).execute()
+
+
+@app.get("/api/chat/{chat_id}/browser_agent")
+def get_chat_browser_agent(chat_id: str, request: Request):
+    """The saved browser agent conversation for this chat's Browser tab."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return {"messages": _load_chat_browser_history(chat_id, email)}
+
+
+@app.post("/api/chat/{chat_id}/browser_agent")
+async def run_chat_browser_agent(
+    chat_id: str, req: BrowserAgentRequest, request: Request
+):
+    """Run the chat window's browser agent on the shared Chromium.
+
+    The same browser tools as the agent lane, but chat-scoped and with no
+    preview-origin lock: the user can point it at any public URL or ask it
+    to exercise a page, and it drives the live browser the Browser tab
+    shows. The exchange is saved to taut_chats under the same chat uuid
+    with role='browser'.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    # Saved BYOK providers run the browser agent on the user's own
+    # load-balanced pool; without them TAUT's own key does.
+    _client, manager = _user_llm_lane(email)
+    return agent_event_stream(
+        lambda emit_event: manager.run_chat_browser_agent(
+            chat_id,
+            email,
+            req.user_prompt.strip(),
+            req.effort,
+            on_event=emit_event,
+            load_history=lambda: _load_chat_browser_history(chat_id, email),
+            save_history=lambda conversation: _save_chat_browser_history(
+                chat_id, email, conversation
+            ),
+        )
+    )
 
 
 @app.get("/api/chat/{chat_id}/files")
@@ -1853,6 +1998,81 @@ async def manage_agent_browser_tabs(
     except BrowserServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
+# --- Chat window Browser tab (the shared Chromium, no agent needed) ------
+# The chat window's Browser tab drives the same shared daemon the agent
+# window does: identical handlers, minus the (never-validated) agent_id
+# path segment. A signed-in session is all that is required.
+
+@app.get("/api/browser/stream")
+async def stream_shared_browser(request: Request):
+    """Live view of the shared Chromium browser for the chat window."""
+    await _require_browser_daemon(request)
+
+    async def event_source():
+        try:
+            async for event in browser_service.stream_events():
+                yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+        except BrowserServiceError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            return
+        except asyncio.CancelledError:
+            raise
+
+    return StreamingResponse(
+        event_source(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/browser/control")
+async def control_shared_browser(req: BrowserControlRequest, request: Request):
+    """Drive the shared browser from the chat window's Browser tab."""
+    await _require_browser_daemon(request)
+    try:
+        return await browser_service.control(req.model_dump())
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/browser/open")
+async def open_url_in_shared_browser(req: BrowserOpenRequest, request: Request):
+    """Open a public URL in a new tab of the shared browser."""
+    await _require_browser_daemon(request)
+    from taut_mcp.server.tools.browser import _is_public_http_url
+
+    if not _is_public_http_url(req.url):
+        raise HTTPException(status_code=400, detail="Only public http/https URLs can be opened")
+    try:
+        return await browser_service.call("open_tab", url=req.url)
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/browser/tabs")
+async def list_shared_browser_tabs(request: Request):
+    await _require_browser_daemon(request)
+    try:
+        return await browser_service.call("list_tabs")
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/browser/tabs")
+async def manage_shared_browser_tabs(req: BrowserTabsRequest, request: Request):
+    """Switch the chat Browser tab's live view, or close a tab."""
+    await _require_browser_daemon(request)
+    if req.action not in {"switch", "close"}:
+        raise HTTPException(status_code=400, detail="The action must be 'switch' or 'close'")
+    if not re.fullmatch(r"tab-\d+", req.tab_id or ""):
+        raise HTTPException(status_code=400, detail="A tab id like 'tab-3' is required")
+    try:
+        return await browser_service.call(f"{req.action}_tab", tab_id=req.tab_id)
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/github")
 async def github_login():
     return RedirectResponse(
@@ -2342,6 +2562,7 @@ async def _create_chat_name_flow(chat_id, email, user_prompt, client):
         .select("chat_name")
         .eq("chat_id", chat_id)
         .eq("email", email)
+        .eq("role", "user")
         .limit(1)
         .execute()
     )

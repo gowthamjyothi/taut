@@ -1175,6 +1175,22 @@ main {
     overflow: hidden;
 }
 
+/* Chat window Browser tab: same stacked layout, but the live browser is
+   the primary view (no preview section above it), so drop the divider
+   and give it a little more room; the browser agent chat keeps the rest. */
+#panel-browser .window-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#panel-browser .live-browser-panel {
+    border-top: none;
+    margin-top: 0;
+    padding-top: 0;
+    max-height: 60%;
+}
+
 /* Browser agent panel under the preview: its messages, the clickable
    fix prompt, and the text area that talks to the browser agent. */
 .browser-agent-panel {
@@ -1664,6 +1680,10 @@ main {
     }
 
     #panel-agent-browser .window-body {
+        padding: 8px;
+    }
+
+    #panel-browser .window-body {
         padding: 8px;
     }
 

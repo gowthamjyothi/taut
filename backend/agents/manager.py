@@ -162,6 +162,9 @@ class AgentManager:
         self._active_runs: dict[str, asyncio.Task] = {}
         self._preview_activity: dict[str, float] = {}
         self._preview_idle_tasks: dict[str, asyncio.Task] = {}
+        # Chat-window browser agent lane: one run per chat at a time.
+        self._chat_browser_locks: dict[str, asyncio.Lock] = {}
+        self._chat_browser_runs: dict[str, asyncio.Task] = {}
 
     def sweep_local_workspaces(self) -> list[str]:
         """Startup cleanup: keep only the newest local workspaces.
@@ -2650,6 +2653,259 @@ class AgentManager:
                 "fix_prompt": fix_prompt or "",
             })
             return {"content": assistant_content, "fix_prompt": fix_prompt or ""}
+
+    def _chat_browser_lock(self, chat_id: str):
+        if chat_id not in self._chat_browser_locks:
+            self._chat_browser_locks[chat_id] = asyncio.Lock()
+        return self._chat_browser_locks[chat_id]
+
+    def _chat_browser_running(self, chat_id: str) -> bool:
+        task = self._chat_browser_runs.get(chat_id)
+        return task is not None and not task.done()
+
+    async def run_chat_browser_agent(
+        self,
+        chat_id: str,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        on_event=None,
+        load_history=None,
+        save_history=None,
+    ):
+        """Run the chat window's browser agent on the shared Chromium.
+
+        The same browser toolset as the agent lane, but chat-scoped: no
+        agent workspace, no preview, no origin lock — the user can send
+        any URL or instruction and the agent drives the real browser the
+        Browser tab shows. Conversation history is owned by the caller
+        (``load_history`` / ``save_history`` persist it to taut_chats
+        under the same chat uuid with role='browser').
+        """
+        task = asyncio.current_task()
+        # Check before the lock too: a second browser-agent request for
+        # the same chat should fail fast instead of queueing silently.
+        if self._chat_browser_running(chat_id):
+            raise AgentWorkflowError(
+                "The browser agent is already running for this chat"
+            )
+        async with self._chat_browser_lock(chat_id):
+            if self._chat_browser_running(chat_id):
+                raise AgentWorkflowError(
+                    "The browser agent is already running for this chat"
+                )
+            if task is not None:
+                self._chat_browser_runs[chat_id] = task
+            try:
+                return await self._run_chat_browser_agent_locked(
+                    chat_id, email, user_prompt, effort,
+                    on_event=on_event,
+                    load_history=load_history,
+                    save_history=save_history,
+                )
+            finally:
+                if task is not None:
+                    self._chat_browser_runs.pop(chat_id, None)
+
+    async def _run_chat_browser_agent_locked(
+        self,
+        chat_id: str,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        on_event=None,
+        load_history=None,
+        save_history=None,
+    ):
+        from agents.chat_browser_agent import (
+            CHAT_BROWSER_AGENT_MAX_HISTORY,
+            CHAT_BROWSER_AGENT_MAX_TOOL_ROUNDS,
+            CHAT_BROWSER_TOOLS,
+            chat_browser_agent_system_prompt,
+            execute_chat_browser_tool,
+        )
+
+        async def emit(event):
+            if on_event is None:
+                return
+            # Async handlers (the route's SSE emitter) are awaited; plain
+            # sync handlers (tests, future callers) just run.
+            result = on_event(event)
+            if asyncio.iscoroutine(result):
+                await result
+
+        history: list[dict] = []
+        if load_history is not None:
+            try:
+                loaded = load_history()
+            except Exception as exc:
+                logger.warning(
+                    "Could not load the chat browser history for %s: %s",
+                    chat_id, exc,
+                )
+                loaded = None
+            if isinstance(loaded, list):
+                history = [
+                    message for message in loaded
+                    if isinstance(message, dict)
+                    and message.get("role") in {"user", "assistant"}
+                    and isinstance(message.get("content"), str)
+                    and message["content"]
+                ]
+        conversation = history + [{"role": "user", "content": user_prompt}]
+        if save_history is not None:
+            self._persist_chat_browser_history(save_history, conversation)
+
+        await emit({
+            "type": "status",
+            "text": "Starting the browser agent on the shared Chromium...",
+        })
+        await emit({"type": "browser_agent_started"})
+
+        messages = [
+            {
+                "role": "system",
+                "content": chat_browser_agent_system_prompt(effort),
+            },
+            *conversation[-CHAT_BROWSER_AGENT_MAX_HISTORY:],
+        ]
+
+        async def report_rate_limit_retry(attempt, total):
+            await emit({
+                "type": "status",
+                "text": (
+                    "A configured API key hit a temporary rate limit; "
+                    f"retrying with another configured key "
+                    f"({attempt + 1}/{total})."
+                ),
+            })
+
+        tool_call_count = 0
+        assistant_content = ""
+        for _round in range(CHAT_BROWSER_AGENT_MAX_TOOL_ROUNDS + 1):
+            _tokens, _trimmed = fit_messages_to_budget(
+                messages,
+                CHAT_BROWSER_TOOLS,
+            )
+            stream = await self.llm.create_completion(
+                model=self.llm.model,
+                messages=messages,
+                tools=CHAT_BROWSER_TOOLS,
+                tool_choice="auto",
+                reasoning_effort=effort,
+                stream=True,
+                on_retry=report_rate_limit_retry,
+            )
+            content_parts: list[str] = []
+            tool_calls_by_index: dict[int, dict] = {}
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    content_parts.append(delta.content)
+                    await emit({
+                        "type": "browser_agent_delta",
+                        "text": delta.content,
+                    })
+                for call_delta in delta.tool_calls or []:
+                    call = tool_calls_by_index.setdefault(
+                        call_delta.index,
+                        {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        },
+                    )
+                    if call_delta.id:
+                        call["id"] = call_delta.id
+                    if call_delta.function and call_delta.function.name:
+                        call["function"]["name"] += call_delta.function.name
+                    if call_delta.function and call_delta.function.arguments:
+                        call["function"]["arguments"] += (
+                            call_delta.function.arguments
+                        )
+
+            assistant_content = "".join(content_parts)
+            tool_calls = [
+                call for _, call in sorted(tool_calls_by_index.items())
+            ]
+            assistant_message = {
+                "role": "assistant",
+                "content": assistant_content or None,
+            }
+            if tool_calls:
+                assistant_message["tool_calls"] = tool_calls
+            messages.append(assistant_message)
+
+            if not tool_calls:
+                if not assistant_content:
+                    raise AgentWorkflowError(
+                        "Browser agent returned an empty response"
+                    )
+                break
+
+            tool_call_count += len(tool_calls)
+            for tool_call in tool_calls:
+                try:
+                    arguments = json.loads(
+                        tool_call["function"]["arguments"]
+                    )
+                except json.JSONDecodeError as exc:
+                    raise AgentWorkflowError(
+                        "LLM returned invalid browser tool arguments"
+                    ) from exc
+                tool_name = tool_call["function"]["name"]
+                await emit({
+                    "type": "status",
+                    "text": _browser_tool_status(tool_name),
+                })
+                activity = {
+                    "type": "tool_activity",
+                    "activity_id": f"chat-browser-agent:{tool_call_count}",
+                    "name": tool_name,
+                    "target": _browser_tool_target(arguments),
+                    "status": "running",
+                }
+                await emit(activity)
+                result = await execute_chat_browser_tool(tool_name, arguments)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": json.dumps(result, ensure_ascii=False)[:8000],
+                })
+                await emit({
+                    **activity,
+                    "status": "error" if isinstance(result, dict) and "error" in result else "completed",
+                })
+
+        # The tool-round cap can exhaust with the last round still calling
+        # tools and no final answer: refuse to save an empty reply.
+        if not assistant_content:
+            raise AgentWorkflowError(
+                "Browser agent returned an empty response"
+            )
+
+        conversation.append({"role": "assistant", "content": assistant_content})
+        if save_history is not None:
+            self._persist_chat_browser_history(save_history, conversation)
+        await emit({
+            "type": "browser_agent_message",
+            "content": assistant_content,
+        })
+        return {"content": assistant_content}
+
+    @staticmethod
+    def _persist_chat_browser_history(save_history, conversation):
+        """Best effort: the chat keeps working when persistence hiccups.
+
+        A shallow copy is passed so handlers that keep the list (tests,
+        future callers) are not aliased to the still-growing conversation.
+        """
+        try:
+            save_history(list(conversation))
+        except Exception as exc:
+            logger.warning("Could not save the chat browser history: %s", exc)
 
     async def create_plan(
         self,
