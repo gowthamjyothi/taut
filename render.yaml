@@ -4,7 +4,10 @@ services:
     runtime: python
     plan: starter
     numInstances: 1
-    buildCommand: pip install . && playwright install chromium
+    # Install Chromium with its system libraries when apt/sudo is
+    # available (Render native builds); fall back to the plain browser
+    # download otherwise so the build itself can never fail here.
+    buildCommand: pip install . && (python -m playwright install --with-deps chromium || python -m playwright install chromium)
     startCommand: cd backend && uvicorn app.server:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /ping
     envVars:
@@ -12,6 +15,11 @@ services:
         generateValue: true
       - key: SESSION_COOKIE_SECURE
         value: "true"
+      # Pin the browser cache to the shared project checkout so the
+      # runtime user always finds what the build user downloaded,
+      # regardless of whose ~/.cache it would otherwise land in.
+      - key: PLAYWRIGHT_BROWSERS_PATH
+        value: /opt/render/project/src/playwright-browsers
       - key: base_url
         sync: false
       - key: LLM_MODEL

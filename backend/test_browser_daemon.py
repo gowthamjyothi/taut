@@ -15,9 +15,12 @@ The real Chromium launch is covered by the live smoke test
 
 import asyncio
 import base64
+import contextlib
+import io
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -417,3 +420,78 @@ class PreviewProxyRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             json.loads(response.body), {"echo": '{"hello": "world"}'}
         )
+
+
+class _DeadDaemonProcess:
+    """A daemon subprocess that already exited, like one whose Chromium
+    could not launch on the host."""
+
+    def __init__(self):
+        self.stderr = io.BytesIO(b"Traceback: chromium is not installed")
+
+    def poll(self):
+        return 1
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 1
+
+
+class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_fails_soft_when_daemon_dies_without_deadlock(self):
+        """Regression: start()'s failure path used to call stop(), which
+        re-acquired the _starting lock start() held and deadlocked the
+        FastAPI startup (uvicorn never reached "Application startup
+        complete", so $PORT never opened)."""
+        from agents.browser_service import BrowserService, BrowserServiceError
+
+        service = BrowserService()
+        fake = _DeadDaemonProcess()
+        with (
+            patch(
+                "agents.browser_service.subprocess.Popen",
+                return_value=fake,
+            ),
+            patch.object(
+                service,
+                "_wait_until_ready",
+                new=AsyncMock(side_effect=BrowserServiceError("daemon died")),
+            ),
+        ):
+            result = await asyncio.wait_for(service.start(), timeout=5)
+        self.assertIs(result, False)
+        self.assertFalse(service.is_running)
+
+        # The lock must have been released: stop() completes promptly.
+        await asyncio.wait_for(service.stop(), timeout=5)
+        self.assertFalse(service.is_running)
+
+    async def test_app_startup_handler_does_not_await_the_browser(self):
+        """Regression: the startup handler awaited browser_service.start()
+        directly, so a slow Chromium launch delayed uvicorn's port
+        binding. It must schedule the start in the background instead."""
+        from app import server as server_module
+
+        async def slow_start():
+            await asyncio.sleep(30)
+            return True
+
+        try:
+            with patch.object(
+                server_module.browser_service, "start", side_effect=slow_start
+            ):
+                await asyncio.wait_for(
+                    server_module.start_chromium_browser_daemon(), timeout=2
+                )
+            # The handler returned while the start task is still running.
+            self.assertTrue(server_module._BROWSER_STARTUP_TASKS)
+        finally:
+            for task in list(server_module._BROWSER_STARTUP_TASKS):
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task

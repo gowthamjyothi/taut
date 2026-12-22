@@ -96,7 +96,12 @@ class BrowserService:
             try:
                 await self._wait_until_ready()
             except (BrowserServiceError, OSError, httpx.HTTPError):
-                await self.stop()
+                # Never call self.stop() here: it re-acquires the
+                # _starting lock this coroutine already holds, and
+                # asyncio.Lock is not reentrant — that deadlock is what
+                # stalls uvicorn's "Waiting for application startup". 
+                # Use the lock-free teardown instead.
+                await self._teardown()
                 return False
             return True
 
@@ -111,9 +116,16 @@ class BrowserService:
             if self._process.poll() is not None:
                 details = b""
                 if self._process.stderr:
-                    details = await asyncio.to_thread(
-                        self._process.stderr.read
-                    )
+                    try:
+                        # A grandchild (Chromium) can inherit the pipe and
+                        # keep it open after the daemon dies; bound the
+                        # read so startup can never stall on it.
+                        details = await asyncio.wait_for(
+                            asyncio.to_thread(self._process.stderr.read),
+                            timeout=5,
+                        )
+                    except asyncio.TimeoutError:
+                        details = b""
                 message = details.decode("utf-8", errors="replace").strip()
                 raise BrowserServiceError(
                     "Browser daemon failed to start"
@@ -154,12 +166,24 @@ class BrowserService:
         if process.stderr:
             process.stderr.close()
 
+    async def _teardown(self):
+        """Close the control client and stop the daemon process.
+
+        The caller must already hold ``_starting`` (or otherwise
+        guarantee no concurrent start/stop), so unlike :meth:`stop`
+        this never takes the lock.
+        """
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        await self._stop_process()
+
     async def stop(self):
         async with self._starting:
-            if self._client is not None:
-                await self._client.aclose()
-                self._client = None
-            await self._stop_process()
+            await self._teardown()
 
     # --- API ---------------------------------------------------------------
 

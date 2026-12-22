@@ -680,24 +680,34 @@ async def sweep_stale_local_workspaces():
     agent_manager.sweep_local_workspaces()
 
 
+_BROWSER_STARTUP_TASKS: set = set()
+
+
 @app.on_event("startup")
 async def start_chromium_browser_daemon():
-    """Start the shared headless Chromium browser (fail-soft).
+    """Start the shared headless Chromium browser in the background.
 
-    The browser backs the agent's browser tools, the QA lane, and the
-    live Browser view. When Chromium cannot launch (for example a host
-    without the Playwright browser installed) TAUT keeps working: the
-    preview proxy and everything else stays up, only browser features
-    are reported as unavailable.
+    Uvicorn only opens $PORT after every startup handler finishes, so
+    the daemon must never be awaited here: on a host where Chromium is
+    slow to launch (or cannot launch at all), waiting would delay the
+    port binding that Render's health check depends on. The background
+    task is fail-soft — when Chromium cannot start, TAUT keeps serving
+    and browser features simply report as unavailable.
     """
-    started = await browser_service.start()
-    if not started:
-        print(
-            "[TAUT] Chromium browser daemon could not start; "
-            "browser features are disabled",
-            file=sys.stderr,
-            flush=True,
-        )
+
+    async def _start_browser():
+        started = await browser_service.start()
+        if not started:
+            print(
+                "[TAUT] Chromium browser daemon could not start; "
+                "browser features are disabled",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    task = asyncio.create_task(_start_browser())
+    _BROWSER_STARTUP_TASKS.add(task)
+    task.add_done_callback(_BROWSER_STARTUP_TASKS.discard)
 
 
 @app.on_event("shutdown")
