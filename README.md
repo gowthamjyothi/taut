@@ -244,6 +244,13 @@ including Render — because it needs no display.
   in a Chromium tab, so the agent always has it and the user always sees
   it.
 
+The browser daemon starts in the background while the web server binds
+its port immediately, so a slow Chromium launch can never stall a
+deploy. If the host's build never downloaded Chromium (for example a
+manually configured Render service), the daemon downloads it on first
+boot and retries; if Chromium truly cannot launch, TAUT keeps serving
+and every browser route reports why it is unavailable.
+
 Local previews execute project commands with the backend user's
 operating-system permissions; only run workspaces and dependency scripts
 you trust.

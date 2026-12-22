@@ -37,7 +37,17 @@ class BrowserService:
         self._client: httpx.AsyncClient | None = None
         self.port: int | None = None
         self.token: str | None = None
+        self.last_start_error: str = ""
         self._starting: asyncio.Lock = asyncio.Lock()
+
+    @staticmethod
+    def _start_timeout() -> float:
+        """How long to wait for the daemon (Chromium may download on
+        the first boot of a host whose build skipped it)."""
+        try:
+            return float(os.getenv("TAUT_BROWSER_START_TIMEOUT", "150"))
+        except ValueError:
+            return 150.0
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -93,14 +103,16 @@ class BrowserService:
                 headers={"Authorization": f"Bearer {self.token}"},
                 timeout=httpx.Timeout(60.0, connect=3.0),
             )
+            self.last_start_error = ""
             try:
                 await self._wait_until_ready()
-            except (BrowserServiceError, OSError, httpx.HTTPError):
+            except (BrowserServiceError, OSError, httpx.HTTPError) as exc:
                 # Never call self.stop() here: it re-acquires the
                 # _starting lock this coroutine already holds, and
                 # asyncio.Lock is not reentrant — that deadlock is what
                 # stalls uvicorn's "Waiting for application startup". 
                 # Use the lock-free teardown instead.
+                self.last_start_error = str(exc)
                 await self._teardown()
                 return False
             return True
@@ -111,7 +123,7 @@ class BrowserService:
         return True
 
     async def _wait_until_ready(self):
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + self._start_timeout()
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
                 details = b""

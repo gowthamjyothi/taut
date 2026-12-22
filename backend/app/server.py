@@ -698,9 +698,11 @@ async def start_chromium_browser_daemon():
     async def _start_browser():
         started = await browser_service.start()
         if not started:
+            detail = browser_service.last_start_error
             print(
                 "[TAUT] Chromium browser daemon could not start; "
-                "browser features are disabled",
+                "browser features are disabled"
+                + (f": {detail[-800:]}" if detail else ""),
                 file=sys.stderr,
                 flush=True,
             )
@@ -1764,7 +1766,12 @@ async def _require_browser_daemon(request: Request):
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
     if not await browser_service.ensure_started():
-        raise HTTPException(status_code=503, detail="The browser is unavailable")
+        detail = browser_service.last_start_error
+        raise HTTPException(
+            status_code=503,
+            detail="The browser is unavailable"
+            + (f": {detail[-500:]}" if detail else ""),
+        )
     return email
 
 

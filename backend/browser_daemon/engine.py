@@ -22,6 +22,7 @@ import base64
 import ipaddress
 import os
 import re
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -179,6 +180,21 @@ class BrowserEngine:
             return
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         self._playwright = await async_playwright().start()
+        try:
+            await self._launch()
+        except PlaywrightError as exc:
+            if "Executable doesn't exist" not in str(exc):
+                raise
+            # First boot on a host whose build never downloaded Chromium
+            # (for example a Render service whose dashboard build command
+            # predates the browser, or a browser cache that did not carry
+            # over). Download it now, then retry the launch once. The app
+            # server starts this daemon in the background, so a slow
+            # download delays only browser features, never the port.
+            await self._install_chromium()
+            await self._launch()
+
+    async def _launch(self):
         args = ["--disable-dev-shm-usage", "--disable-gpu"]
         if os.name == "posix":
             args.append("--no-sandbox")
@@ -191,6 +207,35 @@ class BrowserEngine:
         self._context.on("page", self._on_page_added)
         for page in self._context.pages:
             await self._register_page(page, "restored")
+
+    async def _install_chromium(self):
+        print(
+            "[browser-daemon] chromium executable missing; "
+            "downloading it now (first boot only)",
+            file=sys.stderr,
+            flush=True,
+        )
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "playwright",
+            "install",
+            "chromium",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            exit_code = await asyncio.wait_for(process.wait(), timeout=600)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise PlaywrightError(
+                "Chromium download timed out after 600 seconds"
+            ) from None
+        if exit_code != 0:
+            raise PlaywrightError(
+                f"'playwright install chromium' failed with exit code {exit_code}"
+            )
 
     async def stop(self):
         context, playwright = self._context, self._playwright

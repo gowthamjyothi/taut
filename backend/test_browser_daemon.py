@@ -466,6 +466,8 @@ class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(service.start(), timeout=5)
         self.assertIs(result, False)
         self.assertFalse(service.is_running)
+        # The failure reason must be surfaced for the fail-soft log line.
+        self.assertIn("daemon died", service.last_start_error)
 
         # The lock must have been released: stop() completes promptly.
         await asyncio.wait_for(service.stop(), timeout=5)
@@ -495,3 +497,65 @@ class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+
+
+class ChromiumAutoInstallTests(unittest.IsolatedAsyncioTestCase):
+    """A host whose build never downloaded Chromium (for example a
+    manually-configured Render service) must heal itself at runtime."""
+
+    async def test_launch_retries_once_after_downloading_chromium(self):
+        import tempfile
+
+        from playwright.async_api import Error as PlaywrightError
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            engine = BrowserEngine(Path(temp_dir) / "profile")
+            attempts = []
+
+            async def fake_launch():
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise PlaywrightError(
+                        "Executable doesn't exist at "
+                        "/ms-playwright/chromium-1200/chrome-linux/chrome"
+                    )
+
+            installed = AsyncMock()
+
+            with (
+                patch.object(engine, "_launch", side_effect=fake_launch),
+                patch.object(engine, "_install_chromium", side_effect=installed),
+            ):
+                await engine.start()
+
+            self.assertEqual(len(attempts), 2)
+            installed.assert_awaited_once()
+            await engine.stop()
+
+    async def test_launch_does_not_retry_other_errors(self):
+        import tempfile
+
+        from playwright.async_api import Error as PlaywrightError
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            engine = BrowserEngine(Path(temp_dir) / "profile")
+            attempts = []
+
+            async def fake_launch():
+                attempts.append(1)
+                raise PlaywrightError(
+                    "Host system is missing dependencies to run browsers"
+                )
+
+            installed = AsyncMock()
+
+            with (
+                patch.object(engine, "_launch", side_effect=fake_launch),
+                patch.object(engine, "_install_chromium", side_effect=installed),
+            ):
+                with self.assertRaises(PlaywrightError):
+                    await engine.start()
+
+            self.assertEqual(len(attempts), 1)
+            installed.assert_not_awaited()
+            await engine.stop()
