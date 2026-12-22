@@ -30,7 +30,9 @@ from urllib.parse import quote_plus, urlsplit
 
 from playwright.async_api import async_playwright, Error as PlaywrightError
 
-DEFAULT_VIEWPORT = (1280, 800)
+# A wider, taller Chromium window: pages render with more of their
+# real layout visible in the live view (was 1280x800).
+DEFAULT_VIEWPORT = (1440, 900)
 SCREENCEAST_QUALITY = 60
 
 # --- Token optimization caps (everything an LLM can see) --------------------
@@ -113,6 +115,10 @@ class _Tab:
         self.cdp = None
         self.screencasting = False
         self.console: deque[str] = deque(maxlen=50)
+        # The newest screencast frame event for this tab. New subscribers
+        # (and viewers switching back to the tab) get it replayed instead
+        # of staring at a blank view until the page happens to change.
+        self.last_frame = None
 
 
 _READ_ELEMENTS_JS = """
@@ -366,6 +372,7 @@ class BrowserEngine:
             self._active = self._order[0] if self._order else None
             if self._active is not None:
                 await self._start_screencast(self._tabs[self._active])
+                await self._replay_last_frame(self._tabs[self._active])
 
     def _on_console(self, tab: _Tab, msg):
         if msg.type == "error":
@@ -442,9 +449,19 @@ class BrowserEngine:
 
     async def switch_tab(self, tab_id: str):
         tab = self._tab(tab_id)
+        previous_id = self._active
         async with self._lock:
             self._active = tab.id
+        if previous_id is not None and previous_id != tab.id:
+            previous = self._tabs.get(previous_id)
+            if previous is not None:
+                # Background tabs stop streaming: subscribers only ever see
+                # the active tab, and idle pages cost nothing.
+                await self._stop_screencast(previous)
         await self._start_screencast(tab)
+        # The view must show the newly active page immediately, even when
+        # the page is static and CDP would emit no new frame for it.
+        await self._replay_last_frame(tab)
         await self._broadcast({"type": "tabs", "tabs": self._tab_summaries()})
         return {"active": tab.id}
 
@@ -464,27 +481,82 @@ class BrowserEngine:
     # --- screencast bus ------------------------------------------------------
 
     async def _start_screencast(self, tab: _Tab):
-        if not self.running or tab.cdp is not None:
+        if not self.running:
             return
         try:
-            cdp = await self._context.new_cdp_session(tab.page)
-            tab.cdp = cdp
-            cdp.on(
-                "Page.screencastFrame",
-                lambda params: asyncio.ensure_future(self._on_frame(tab, params)),
-            )
-            await cdp.send(
-                "Page.startScreencast",
-                {
-                    "format": "jpeg",
-                    "quality": SCREENCEAST_QUALITY,
-                    "maxWidth": self.viewport[0],
-                    "maxHeight": self.viewport[1],
-                },
-            )
-            tab.screencasting = True
+            if tab.cdp is None:
+                tab.cdp = await self._context.new_cdp_session(tab.page)
+                tab.cdp.on(
+                    "Page.screencastFrame",
+                    lambda params: asyncio.ensure_future(self._on_frame(tab, params)),
+                )
+            if not tab.screencasting:
+                # Idempotent: a tab whose screencast was stopped when it
+                # went to the background simply restarts it here.
+                await tab.cdp.send(
+                    "Page.startScreencast",
+                    {
+                        "format": "jpeg",
+                        "quality": SCREENCEAST_QUALITY,
+                        "maxWidth": self.viewport[0],
+                        "maxHeight": self.viewport[1],
+                    },
+                )
+                tab.screencasting = True
         except PlaywrightError:
-            tab.cdp = None
+            if not tab.screencasting and tab.cdp is not None:
+                # A dead CDP session is as good as none: drop it so a later
+                # switch can rebuild it instead of skipping the restart.
+                try:
+                    await tab.cdp.detach()
+                except PlaywrightError:
+                    pass
+                tab.cdp = None
+
+    async def _stop_screencast(self, tab: _Tab):
+        if tab.cdp is None or not tab.screencasting:
+            return
+        try:
+            await tab.cdp.send("Page.stopScreencast")
+        except PlaywrightError:
+            pass
+        tab.screencasting = False
+
+    async def _replay_last_frame(self, tab: _Tab):
+        """Show this tab's current page on every subscriber's view now.
+
+        Replays the cached frame when there is one; otherwise captures a
+        fresh one, so opening the Browser tab, switching tabs, or an SSE
+        reconnect can never leave the live view blank.
+        """
+        if tab.last_frame is not None:
+            event = dict(tab.last_frame)
+            event["active"] = tab.id == self._active
+            await self._broadcast(event)
+            return
+        await self._force_frame(tab)
+
+    async def _force_frame(self, tab: _Tab):
+        if not self.running:
+            return
+        try:
+            data = await tab.page.screenshot(
+                type="jpeg", quality=SCREENCEAST_QUALITY
+            )
+        except Exception:
+            return
+        self._seq += 1
+        event = {
+            "type": "frame",
+            "tab_id": tab.id,
+            "active": tab.id == self._active,
+            "seq": self._seq,
+            "width": self.viewport[0],
+            "height": self.viewport[1],
+            "jpeg": base64.b64encode(data).decode("ascii"),
+        }
+        tab.last_frame = event
+        await self._broadcast(event)
 
     async def _on_frame(self, tab: _Tab, params: dict):
         if tab.cdp is not None:
@@ -495,22 +567,26 @@ class BrowserEngine:
             except PlaywrightError:
                 return
         self._seq += 1
-        await self._broadcast(
-            {
-                "type": "frame",
-                "tab_id": tab.id,
-                "active": tab.id == self._active,
-                "seq": self._seq,
-                "width": params.get("metadata", {}).get(
-                    "deviceWidth", self.viewport[0]
-                ),
-                "height": params.get("metadata", {}).get(
-                    "deviceHeight", self.viewport[1]
-                ),
-                # CDP already delivers the JPEG payload base64-encoded.
-                "jpeg": params["data"],
-            }
-        )
+        event = {
+            "type": "frame",
+            "tab_id": tab.id,
+            "active": tab.id == self._active,
+            "seq": self._seq,
+            "width": params.get("metadata", {}).get(
+                "deviceWidth", self.viewport[0]
+            ),
+            "height": params.get("metadata", {}).get(
+                "deviceHeight", self.viewport[1]
+            ),
+            # CDP already delivers the JPEG payload base64-encoded.
+            "jpeg": params["data"],
+        }
+        # Every tab keeps its newest frame so a later switch can replay
+        # it, but only the active tab's frames are broadcast — the live
+        # view always mirrors exactly what the user (or the agent) sees.
+        tab.last_frame = event
+        if tab.id == self._active:
+            await self._broadcast(event)
 
     async def _broadcast(self, event: dict):
         for queue in list(self._subscribers):
@@ -529,11 +605,18 @@ class BrowserEngine:
             self._subscribers.remove(queue)
 
     def snapshot_event(self) -> dict:
-        return {
+        event = {
             "type": "tabs",
             "tabs": self._tab_summaries(),
             "viewport": list(self.viewport),
         }
+        # Late subscribers immediately see the page that is already open
+        # instead of waiting for it to change: the active tab's newest
+        # frame rides along with the tabs snapshot.
+        active = self._tabs.get(self._active) if self._active else None
+        if active is not None and active.last_frame is not None:
+            event["frame"] = dict(active.last_frame, active=True)
+        return event
 
     # --- navigation and interaction ------------------------------------------
 

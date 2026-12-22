@@ -198,19 +198,10 @@
                                     The browser is idle. Open any URL above, or ask the browser agent below — it opens, reads, and clicks pages for you.
                                 </div>
                             </div>
-                            <div class="live-browser-typing">
-                                <input
-                                    id="chat-live-browser-type"
-                                    type="text"
-                                    placeholder="Type text into the page (select an input on the page first)"
-                                    onkeydown="if (event.key === 'Enter') { chatLiveBrowserType(); return false; }" />
-                                <button type="button" onclick="chatLiveBrowserType()">Type</button>
-                                <button type="button" class="live-browser-key" data-key="Enter" onclick="chatLiveBrowserKey('Enter')">↵</button>
-                                <button type="button" class="live-browser-key" data-key="Tab" onclick="chatLiveBrowserKey('Tab')">⇥</button>
-                                <button type="button" class="live-browser-key" data-key="Backspace" onclick="chatLiveBrowserKey('Backspace')">⌫</button>
-                                <button type="button" class="live-browser-key" data-key="Escape" onclick="chatLiveBrowserKey('Escape')">Esc</button>
-                            </div>
-                            <p class="live-browser-hint">Click the view to click the page, scroll with the wheel, type above — the same Chromium session the agent window uses, so logins persist.</p>
+                            <!-- No typing controls or hint text: the view is a
+                                 real browser — click it to click the page,
+                                 scroll with the wheel, and watch the agent
+                                 work. The URL bar and tabs drive it. -->
                         </section>
                         <!-- Browser agent chat (chat window): talks to the chat
                              browser agent endpoint with the full browser tool
@@ -220,7 +211,7 @@
                                 <h3>Browser agent</h3>
                             </div>
                             <p class="browser-agent-hint">
-                                Give the browser agent a URL or a task: it opens pages in the live browser above, reads and clicks through them, and reports what it finds — including loopholes. Its messages are saved with this chat.
+                                Tell it what to do — it acts in the live browser above and replies here. Saved with this chat.
                             </p>
                             <p class="browser-agent-status" id="chat-browser-agent-status" role="status" aria-live="polite"></p>
                             <div class="browser-agent-messages" id="chat-browser-agent-messages"></div>
@@ -3052,10 +3043,13 @@
                 let event;
                 try { event = JSON.parse(message.data); } catch (_) { return; }
                 if (event.type === "frame") {
-                    if (event.tab_id) showLiveBrowserFrame(event);
+                    if (event.tab_id && event.active !== false) showLiveBrowserFrame(event);
                 } else if (event.type === "tabs") {
                     live_browser_tabs = event.tabs || [];
                     renderLiveBrowserTabs();
+                    if (event.frame && event.frame.tab_id) {
+                        showLiveBrowserFrame(event.frame);
+                    }
                     setLiveBrowserStatus("Live");
                 } else if (event.type === "navigation") {
                     setLiveBrowserStatus("Opening " + (event.url || ""));
@@ -3153,8 +3147,8 @@
         {
             const frame = document.getElementById("live-browser-frame");
             if (!frame || !frame.clientWidth || !frame.clientHeight) return;
-            const x = Math.round(event.offsetX * 1280 / frame.clientWidth);
-            const y = Math.round(event.offsetY * 800 / frame.clientHeight);
+            const x = Math.round(event.offsetX * (frame.naturalWidth || 1440) / frame.clientWidth);
+            const y = Math.round(event.offsetY * (frame.naturalHeight || 900) / frame.clientHeight);
             liveBrowserControl({kind: "click", x, y});
         }
 
@@ -3244,6 +3238,9 @@
         let chat_live_browser_tabs = [];
         let chat_browser_agent_running = false;
         let chat_browser_agent_loaded_chat = null;
+        // Live tool-activity rows for the running browser agent: one entry
+        // per activity_id, updated from "running" to completed/error.
+        const chat_browser_activities = new Map();
 
         function openChatBrowser()
         {
@@ -3262,11 +3259,20 @@
                 let event;
                 try { event = JSON.parse(message.data); } catch (_) { return; }
                 if (event.type === "frame") {
-                    if (event.tab_id) showChatLiveBrowserFrame(event);
+                    // Only the active tab's frames reach the view; the
+                    // daemon enforces this too, so the two checks agree.
+                    if (event.tab_id && event.active !== false) showChatLiveBrowserFrame(event);
                 } else if (event.type === "tabs") {
                     chat_live_browser_tabs = event.tabs || [];
                     renderChatLiveBrowserTabs();
-                    setChatLiveBrowserStatus("Live");
+                    // The snapshot carries the currently open page's last
+                    // frame: a late or reconnecting view shows the page
+                    // immediately instead of staying blank.
+                    if (event.frame && event.frame.tab_id) {
+                        showChatLiveBrowserFrame(event.frame);
+                    }
+                    syncChatLiveBrowserUrl(event.tabs || []);
+                    setChatLiveBrowserStatus(chat_live_browser_tabs.length ? "Live" : "Idle");
                 } else if (event.type === "navigation") {
                     setChatLiveBrowserStatus("Opening " + (event.url || ""));
                 } else if (event.type === "error") {
@@ -3310,6 +3316,18 @@
                 frame.src = "data:image/jpeg;base64," + event.jpeg;
                 if (empty) empty.hidden = true;
             }
+        }
+
+        function syncChatLiveBrowserUrl(tabs)
+        {
+            // Like a real browser's address bar: it mirrors the active tab
+            // while the user is not typing in it.
+            const input = document.getElementById("chat-live-browser-url");
+            if (!input || document.activeElement === input) return;
+            const active = tabs.find(tab => tab.active);
+            const url = active && active.url && active.url !== "about:blank"
+                ? active.url : "";
+            if (input.value !== url) input.value = url;
         }
 
         function renderChatLiveBrowserTabs()
@@ -3359,8 +3377,10 @@
         {
             const frame = document.getElementById("chat-live-browser-frame");
             if (!frame || !frame.clientWidth || !frame.clientHeight) return;
-            const x = Math.round(event.offsetX * 1280 / frame.clientWidth);
-            const y = Math.round(event.offsetY * 800 / frame.clientHeight);
+            // Scale from the displayed image to the real page pixels — the
+            // rendered JPEG's own size, whatever viewport the daemon uses.
+            const x = Math.round(event.offsetX * (frame.naturalWidth || 1440) / frame.clientWidth);
+            const y = Math.round(event.offsetY * (frame.naturalHeight || 900) / frame.clientHeight);
             chatLiveBrowserControl({kind: "click", x, y});
         }
 
@@ -3368,19 +3388,6 @@
         {
             event.preventDefault();
             chatLiveBrowserControl({kind: "scroll", dx: Math.round(event.deltaX), dy: Math.round(event.deltaY)});
-        }
-
-        async function chatLiveBrowserType()
-        {
-            const input = document.getElementById("chat-live-browser-type");
-            if (!input || !input.value) return;
-            await chatLiveBrowserControl({kind: "type", text: input.value});
-            input.value = "";
-        }
-
-        function chatLiveBrowserKey(key)
-        {
-            chatLiveBrowserControl({kind: "key", key});
         }
 
         async function openChatBrowserUrl()
@@ -3465,6 +3472,7 @@
             if (!force && chat_browser_agent_loaded_chat === chat_id) return;
             chat_browser_agent_loaded_chat = chat_id;
             box.replaceChildren();
+            chat_browser_activities.clear();
             const status = document.getElementById("chat-browser-agent-status");
             if (status) status.textContent = "";
             try {
@@ -3481,12 +3489,35 @@
             }
         }
 
+        function showChatBrowserActivity(event)
+        {
+            // One compact row per browser action: the user sees exactly what
+            // the agent opens, clicks, fills, and reads, as it happens.
+            const box = document.getElementById("chat-browser-agent-messages");
+            if (!box || !event.activity_id) return;
+            let entry = chat_browser_activities.get(event.activity_id);
+            if (!entry) {
+                entry = document.createElement("div");
+                entry.className = "browser-agent-activity";
+                chat_browser_activities.set(event.activity_id, entry);
+                box.append(entry);
+            }
+            const label = (event.name || "browser tool").replace(/^browser_/, "");
+            const target = event.target ? " " + event.target : "";
+            const mark = event.status === "error" ? " \u2717"
+                : event.status === "completed" ? " \u2713" : " \u2026";
+            entry.textContent = "\u2192 " + label + target + mark;
+            entry.classList.toggle("activity-error", event.status === "error");
+            entry.scrollIntoView({block: "end"});
+        }
+
         async function runChatBrowserAgent(prompt)
         {
             if (!current_chat_id || chat_browser_agent_running) return;
             const chat_id = current_chat_id;
             const status = document.getElementById("chat-browser-agent-status");
             setChatBrowserAgentRunning(true);
+            chat_browser_activities.clear();
             let liveEntry = null;
             let streamed = "";
             try {
@@ -3510,6 +3541,8 @@
                     if (!event || typeof event !== "object") return;
                     if (event.type === "status") {
                         if (event.text && status) status.textContent = event.text;
+                    } else if (event.type === "tool_activity") {
+                        showChatBrowserActivity(event);
                     } else if (event.type === "browser_agent_delta") {
                         streamed += event.text || "";
                         if (!liveEntry) {

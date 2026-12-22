@@ -33,9 +33,11 @@ import httpx  # noqa: E402
 
 from browser_daemon.engine import (  # noqa: E402
     BrowserEngine,
+    DEFAULT_VIEWPORT,
     _collapse,
     _is_http_url,
     _is_public_http_url,
+    _Tab,
     MAX_PAGE_CHARS,
 )
 from browser_daemon.api import create_app  # noqa: E402
@@ -48,6 +50,10 @@ TOKEN = "test-daemon-token"
 class _FakeCDPSession:
     def __init__(self):
         self.sent = []
+        self.handlers = {}
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
 
     async def send(self, method, params=None):
         self.sent.append((method, params))
@@ -161,6 +167,101 @@ class ParserTests(unittest.TestCase):
         # Asking for a tiny budget clamps at the 500-character floor.
         result = asyncio.run(run(1))
         self.assertEqual(len(result["text"]), 500)
+
+
+class EngineFrameBusTests(unittest.IsolatedAsyncioTestCase):
+    """The screencast bus contract that keeps the live view reliable:
+
+    only the active tab's frames are broadcast, every tab caches its
+    newest frame, and both the subscribe-time snapshot and every tab
+    switch replay it — so a page opened before the view connected (or
+    while it reconnected) is still shown immediately."""
+
+    def _engine(self):
+        engine = BrowserEngine("/tmp/nonexistent-profile-test")
+        engine._context = SimpleNamespace(
+            new_cdp_session=AsyncMock(return_value=_FakeCDPSession())
+        )
+        return engine
+
+    def _tab(self, engine, tab_id, label="browse", jpeg=b"\xff\xd8\xffpic"):
+        page = SimpleNamespace(
+            url="https://example.test/",
+            title=AsyncMock(return_value="Example"),
+            screenshot=AsyncMock(return_value=jpeg),
+        )
+        tab = _Tab(tab_id, page, label)
+        engine._tabs[tab_id] = tab
+        engine._order.append(tab_id)
+        if engine._active is None:
+            engine._active = tab_id
+        return tab
+
+    async def test_frames_from_background_tabs_are_cached_not_broadcast(self):
+        engine = self._engine()
+        active = self._tab(engine, "tab-1")
+        background = self._tab(engine, "tab-2")
+        queue = engine.subscribe()
+        await engine._on_frame(background, {"sessionId": "s2", "data": "bg=="})
+        self.assertTrue(queue.empty())
+        self.assertIsNotNone(background.last_frame)
+        await engine._on_frame(active, {"sessionId": "s1", "data": "fg=="})
+        event = queue.get_nowait()
+        self.assertEqual(event["type"], "frame")
+        self.assertEqual(event["tab_id"], "tab-1")
+        self.assertTrue(event["active"])
+
+    async def test_snapshot_event_carries_the_active_tab_frame(self):
+        engine = self._engine()
+        tab = self._tab(engine, "tab-1")
+        await engine._on_frame(tab, {"sessionId": "s", "data": "abc=="})
+        snapshot = engine.snapshot_event()
+        self.assertEqual(snapshot["type"], "tabs")
+        self.assertEqual(snapshot["frame"]["tab_id"], "tab-1")
+        self.assertTrue(snapshot["frame"]["active"])
+        self.assertEqual(snapshot["frame"]["jpeg"], "abc==")
+
+    async def test_switch_tab_replays_the_cached_frame_and_stops_the_old_tab(self):
+        engine = self._engine()
+        first = self._tab(engine, "tab-1")
+        second = self._tab(engine, "tab-2")
+        first.cdp = _FakeCDPSession()
+        first.screencasting = True
+        second.cdp = _FakeCDPSession()
+        second.screencasting = True
+        await engine._on_frame(second, {"sessionId": "s", "data": "two=="})
+        queue = engine.subscribe()
+        result = await engine.switch_tab("tab-2")
+        self.assertEqual(result, {"active": "tab-2"})
+        frame = queue.get_nowait()
+        self.assertEqual(frame["type"], "frame")
+        self.assertEqual(frame["tab_id"], "tab-2")
+        self.assertTrue(frame["active"])
+        tabs_event = queue.get_nowait()
+        self.assertEqual(tabs_event["type"], "tabs")
+        sent_first = [method for method, _ in first.cdp.sent]
+        sent_second = [method for method, _ in second.cdp.sent]
+        self.assertIn("Page.stopScreencast", sent_first)
+        self.assertNotIn("Page.stopScreencast", sent_second)
+
+    async def test_switch_tab_forces_a_fresh_frame_when_none_is_cached(self):
+        engine = self._engine()
+        self._tab(engine, "tab-1")
+        second = self._tab(engine, "tab-2", jpeg=b"\xff\xd8\xfffresh")
+        queue = engine.subscribe()
+        await engine.switch_tab("tab-2")
+        frame = queue.get_nowait()
+        self.assertEqual(frame["type"], "frame")
+        self.assertEqual(frame["tab_id"], "tab-2")
+        self.assertEqual(
+            frame["jpeg"],
+            base64.b64encode(b"\xff\xd8\xfffresh").decode("ascii"),
+        )
+        # The fresh capture is cached too, so a later reconnect replays it.
+        self.assertIsNotNone(second.last_frame)
+
+    def test_viewport_is_wider_and_taller(self):
+        self.assertEqual(DEFAULT_VIEWPORT, (1440, 900))
 
 
 class DaemonApiTests(unittest.IsolatedAsyncioTestCase):

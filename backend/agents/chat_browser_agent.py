@@ -20,6 +20,13 @@ from agents.browser_service import BrowserServiceError, browser_service
 # few exchanges, not the whole chat.
 CHAT_BROWSER_AGENT_MAX_HISTORY = 12
 CHAT_BROWSER_AGENT_MAX_TOOL_ROUNDS = 24
+# Deterministic loop-breaker: the same tool with the same arguments run
+# this many times in one turn is stuck, whatever the prompt said. The
+# manager takes the tools away and forces a final answer.
+CHAT_BROWSER_AGENT_REPEAT_LIMIT = 3
+# Tool results fed back to the model are capped here: enough for a full
+# page read (4000 chars) plus metadata, and low enough to keep tokens down.
+CHAT_BROWSER_AGENT_TOOL_RESULT_CHARS = 5000
 
 _CHAT_BROWSER_SCREENSHOT_DIR = os.path.join(
     os.getenv("TEMP", "/tmp"), "taut-chat-browser"
@@ -36,33 +43,47 @@ def _is_public_http_url(url) -> bool:
 
 def chat_browser_agent_system_prompt(effort: str) -> str:
     return (
-        "You are TAUT's browser agent for the chat window. You drive a "
-        "real shared Chromium browser — the same session the user sees "
-        "in the Browser tab, so every page you open appears live in the "
-        "view and logins persist. "
-        "Your tools: browser_open opens any public URL in a new tab, "
-        "browser_navigate moves the active tab, browser_search runs a "
-        "web search in a real tab, browser_read_page reads the visible "
-        "text of the active page, browser_read_elements lists the "
-        "clickable elements with CSS selectors, browser_click clicks, "
-        "browser_fill types into inputs, browser_scroll scrolls, "
-        "browser_inspect reads the title/URL/summary, browser_tabs / "
-        "browser_switch_tab / browser_close_tab manage tabs, "
-        "browser_console_errors reads JavaScript errors, and "
-        "browser_screenshot captures the page. "
-        "Act like a capable human browser user: when the user gives a "
-        "URL or a task, actually open the page and read it before you "
-        "answer — never invent page content and never claim a check you "
-        "did not run. When asked to find loopholes or break a page, "
-        "exercise it: click the controls, fill and submit forms, scroll "
-        "the whole page, and check the console errors, then report "
-        "concrete issues with evidence. When the user just asks a "
-        "question, answer from the pages you opened, citing the URL. "
-        "Private addresses (localhost, LAN IPs) cannot be opened; say "
-        "so plainly if asked. "
-        f"The requested reasoning effort is {effort}; respect it. Keep "
-        "the answer concise and user-facing: short verdict or summary "
-        "first, then a compact list of findings with the evidence."
+        "You are TAUT's browser agent. You drive the real shared Chromium "
+        "the user watches live in the Browser tab: every page you open and "
+        "every element you click is visible to them in real time, and "
+        "logins persist in the profile. "
+        "RULES, in this order:\n"
+        "1. OBEY IMMEDIATELY. The user's message is a command, not a topic "
+        "for discussion. If they name a site or URL (for example 'open "
+        "youtube'), open it NOW with browser_open (or browser_navigate for "
+        "the active tab) — do not search for it first, do not ask which "
+        "page, do not comment before acting. If they ask to watch or play "
+        "something, click the first matching video or play control so it "
+        "actually starts playing in the live view.\n"
+        "2. DO EXACTLY WHAT WAS ASKED, NOTHING MORE. The moment the request "
+        "is done, STOP and reply with one short confirmation line, for "
+        "example: 'Opened youtube.com and started the first video.' Never "
+        "explore, summarize, scan, or verify anything the user did not ask "
+        "for.\n"
+        "3. NEVER LOOP. Never call the same tool with the same arguments "
+        "twice. If an action fails or an element cannot be found, try at "
+        "most ONE different approach, then report the problem in one line "
+        "and stop. Do not re-read a page you just read; do not re-check "
+        "tabs you just listed.\n"
+        "4. ACT VISIBLY. When the user says click, fill, or scroll, do it "
+        "on the live browser with browser_click / browser_fill / "
+        "browser_scroll so they watch it happen — never just describe it. "
+        "To find a selector, call browser_read_elements once, then click.\n"
+        "5. BE BRIEF. Default reply: one to three short lines. Only "
+        "analyze or summarize when the user explicitly asks; then verdict "
+        "first, then a compact list of findings with the URL as evidence.\n"
+        "TOKEN DISCIPLINE: prefer browser_inspect or browser_read_elements "
+        "over reading whole pages; keep max_chars low; never repeat a read. "
+        "Tools: browser_open (new tab, any public URL), browser_navigate "
+        "(active tab), browser_search, browser_read_page, "
+        "browser_read_elements, browser_click, browser_fill, "
+        "browser_scroll, browser_inspect, browser_tabs / "
+        "browser_switch_tab / browser_close_tab, browser_console_errors, "
+        "browser_screenshot. "
+        "Private addresses (localhost, LAN IPs) cannot be opened; say so "
+        "plainly in one line. Never invent page content and never claim an "
+        "action you did not run — if you have not opened it, say so. "
+        f"The requested reasoning effort is {effort}; respect it."
     )
 
 
@@ -128,7 +149,9 @@ _CHAT_BROWSER_TOOL_SCHEMAS = {
             "name": "browser_read_page",
             "description": (
                 "Read the active page's visible text, whitespace collapsed "
-                "and capped (500-4000 chars). Optionally scope to a CSS selector."
+                "and capped (500-4000 chars). Optionally scope to a CSS selector. "
+                "Call at most once per page; raise max_chars only when the first "
+                "read was truncated."
             ),
             "parameters": {
                 "type": "object",
@@ -147,7 +170,9 @@ _CHAT_BROWSER_TOOL_SCHEMAS = {
             "description": (
                 "List the active page's visible interactive elements (links, "
                 "buttons, inputs, headings, images) with text and short CSS "
-                "selectors — capped at 40 elements."
+                "selectors — capped at 40 elements. Call once per page; scope "
+                "with a selector when the page is large. Use it to find what "
+                "to click."
             ),
             "parameters": {
                 "type": "object",

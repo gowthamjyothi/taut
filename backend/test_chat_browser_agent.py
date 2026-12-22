@@ -411,10 +411,67 @@ class RunChatBrowserAgentTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result, {"content": "works again"})
 
+    async def test_repeated_tool_calls_are_broken_with_a_final_answer(self):
+        """Regression: a model that keeps emitting the exact same tool call
+        must never spin to the round cap. After CHAT_BROWSER_AGENT_REPEAT_LIMIT
+        identical calls the tools are taken away, so the next round can only
+        produce a final answer."""
+        from agents.chat_browser_agent import CHAT_BROWSER_AGENT_TOOL_RESULT_CHARS
+
+        saved = []
+        events = []
+        arguments = json.dumps({"url": "https://example.com"})
+        llm = FakeLLM([
+            FakeStream([_tool_call_chunk("call-1", "browser_open", arguments)]),
+            FakeStream([_tool_call_chunk("call-2", "browser_open", arguments)]),
+            FakeStream([_tool_call_chunk("call-3", "browser_open", arguments)]),
+            FakeStream([_content_chunk("I opened example.com.")]),
+        ])
+        manager = AgentManager(None, llm)
+        fake_browser = FakeBrowserService()
+        with patch("agents.chat_browser_agent.browser_service", fake_browser):
+            result = await manager.run_chat_browser_agent(
+                CHAT_ID, EMAIL, "open example.com", "low",
+                on_event=events.append,
+                save_history=saved.append,
+            )
+        self.assertEqual(result["content"], "I opened example.com.")
+        self.assertEqual(len(fake_browser.calls), 3)
+        # The wrap-up request carries no tools: only an answer is possible.
+        final_request = llm.requests[-1]
+        self.assertNotIn("tools", final_request)
+        self.assertNotIn("tool_choice", final_request)
+        # The nudge rode along on the third tool result, and every tool
+        # result stays within the token cap.
+        tool_messages = [
+            message for message in final_request["messages"]
+            if message["role"] == "tool"
+        ]
+        self.assertGreaterEqual(len(tool_messages), 3)
+        self.assertIn("already ran this exact action", tool_messages[-1]["content"])
+        for message in tool_messages:
+            self.assertLessEqual(len(message["content"]), CHAT_BROWSER_AGENT_TOOL_RESULT_CHARS + 120)
+        # A status event announced the wrap-up.
+        self.assertTrue(any(
+            "repeated" in (event.get("text") or "")
+            for event in events
+            if event["type"] == "status"
+        ))
+
     def test_system_prompt_mentions_public_url_policy(self):
         prompt = chat_browser_agent_system_prompt("high")
         self.assertIn("browser agent", prompt)
         self.assertIn("high", prompt)
+
+    def test_system_prompt_is_strict_and_anti_loop(self):
+        prompt = chat_browser_agent_system_prompt("low")
+        self.assertIn("OBEY IMMEDIATELY", prompt)
+        self.assertIn("NEVER LOOP", prompt)
+        self.assertIn("ACT VISIBLY", prompt)
+        self.assertIn("DO EXACTLY WHAT WAS ASKED", prompt)
+        # Opening a named site must mean opening it, not searching for it.
+        self.assertIn("open youtube", prompt)
+        self.assertIn("low", prompt)
 
 
 # --- Persistence helpers ------------------------------------------------

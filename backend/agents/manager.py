@@ -2720,6 +2720,8 @@ class AgentManager:
         from agents.chat_browser_agent import (
             CHAT_BROWSER_AGENT_MAX_HISTORY,
             CHAT_BROWSER_AGENT_MAX_TOOL_ROUNDS,
+            CHAT_BROWSER_AGENT_REPEAT_LIMIT,
+            CHAT_BROWSER_AGENT_TOOL_RESULT_CHARS,
             CHAT_BROWSER_TOOLS,
             chat_browser_agent_system_prompt,
             execute_chat_browser_tool,
@@ -2782,20 +2784,28 @@ class AgentManager:
 
         tool_call_count = 0
         assistant_content = ""
+        # Deterministic loop-breaker bookkeeping: how many times each exact
+        # (tool, arguments) pair has run this turn. At REPEAT_LIMIT the tools
+        # are taken away, so the next round can only produce a final answer —
+        # the prompt forbids loops, this guard makes them impossible.
+        repeat_counts: dict[str, int] = {}
+        forced_answer = False
         for _round in range(CHAT_BROWSER_AGENT_MAX_TOOL_ROUNDS + 1):
             _tokens, _trimmed = fit_messages_to_budget(
                 messages,
                 CHAT_BROWSER_TOOLS,
             )
-            stream = await self.llm.create_completion(
-                model=self.llm.model,
-                messages=messages,
-                tools=CHAT_BROWSER_TOOLS,
-                tool_choice="auto",
-                reasoning_effort=effort,
-                stream=True,
-                on_retry=report_rate_limit_retry,
-            )
+            completion_request = {
+                "model": self.llm.model,
+                "messages": messages,
+                "reasoning_effort": effort,
+                "stream": True,
+                "on_retry": report_rate_limit_retry,
+            }
+            if not forced_answer:
+                completion_request["tools"] = CHAT_BROWSER_TOOLS
+                completion_request["tool_choice"] = "auto"
+            stream = await self.llm.create_completion(**completion_request)
             content_parts: list[str] = []
             tool_calls_by_index: dict[int, dict] = {}
             async for chunk in stream:
@@ -2872,8 +2882,37 @@ class AgentManager:
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call["id"],
-                    "content": json.dumps(result, ensure_ascii=False)[:8000],
+                    "content": json.dumps(result, ensure_ascii=False)[
+                        :CHAT_BROWSER_AGENT_TOOL_RESULT_CHARS
+                    ],
                 })
+                signature = (
+                    f"{tool_name}:"
+                    + json.dumps(
+                        arguments, sort_keys=True, ensure_ascii=False
+                    )
+                )
+                repeats = repeat_counts.get(signature, 0) + 1
+                repeat_counts[signature] = repeats
+                if repeats >= CHAT_BROWSER_AGENT_REPEAT_LIMIT:
+                    # The model is stuck repeating the exact same action:
+                    # take the tools away and tell it to answer now, right
+                    # inside the tool result it is about to read.
+                    forced_answer = True
+                    if messages and messages[-1]["role"] == "tool":
+                        messages[-1]["content"] += (
+                            " | You already ran this exact action "
+                            f"{repeats} times. Stop calling tools and answer "
+                            "the user now, in one short line: say what you "
+                            "did and what is still missing."
+                        )
+                    await emit({
+                        "type": "status",
+                        "text": (
+                            "The browser agent repeated the same action; "
+                            "wrapping up with an answer..."
+                        ),
+                    })
                 await emit({
                     **activity,
                     "status": "error" if isinstance(result, dict) and "error" in result else "completed",

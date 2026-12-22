@@ -1175,9 +1175,10 @@ main {
     overflow: hidden;
 }
 
-/* Chat window Browser tab: same stacked layout, but the live browser is
-   the primary view (no preview section above it), so drop the divider
-   and give it a little more room; the browser agent chat keeps the rest. */
+/* Chat window Browser tab: the live browser is the primary view (no
+   preview section above it). The Browser tab is a real browser: the
+   live view takes the room it needs (tall and wide), and the browser
+   agent chat sits below it. */
 #panel-browser .window-body {
     display: flex;
     flex-direction: column;
@@ -1188,15 +1189,29 @@ main {
     border-top: none;
     margin-top: 0;
     padding-top: 0;
-    max-height: 60%;
+    flex: 1 1 auto;
+    min-height: 320px;
+    max-height: none;
+    overflow: hidden;
 }
 
-/* Browser agent panel under the preview: its messages, the clickable
-   fix prompt, and the text area that talks to the browser agent. */
+#panel-browser .live-browser-view {
+    flex: 1 1 auto;
+    min-height: 260px;
+    max-height: none;
+}
+
+#panel-browser .live-browser-view img {
+    max-height: 100%;
+    min-height: 0;
+}
+
+/* Browser agent panel under the live browser: its messages, the tool
+   activity feed, and the text area that talks to the browser agent. */
 .browser-agent-panel {
     flex: 0 0 auto;
-    max-height: 45%;
-    min-height: 120px;
+    max-height: 42%;
+    min-height: 160px;
     display: flex;
     flex-direction: column;
     border-top: 1px solid #444;
@@ -1289,6 +1304,23 @@ main {
     background: #3a2224;
     border: 1px solid #5c3036;
     color: #ffb4ba;
+}
+
+/* One compact row per live browser action: the user watches the agent
+   open, click, fill, and read pages as it happens. */
+.browser-agent-activity {
+    align-self: stretch;
+    color: #8fa8c6;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    padding: 2px 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.browser-agent-activity.activity-error {
+    color: #ff9ba3;
 }
 
 /* The clickable fix prompt under a browser agent summary. */
@@ -2002,8 +2034,8 @@ main {
    view (the same session the agent uses, so logins persist). */
 .live-browser-panel {
     flex: 0 0 auto;
-    max-height: 55%;
-    min-height: 160px;
+    max-height: 70%;
+    min-height: 260px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -2120,8 +2152,8 @@ main {
     border: 1px solid #33373f;
     border-radius: 6px;
     overflow: hidden;
-    min-height: 120px;
-    max-height: 320px;
+    min-height: 240px;
+    max-height: 560px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2129,7 +2161,7 @@ main {
 
 .live-browser-view img {
     max-width: 100%;
-    max-height: 320px;
+    max-height: 560px;
     display: block;
     cursor: crosshair;
     user-select: none;
@@ -2146,6 +2178,12 @@ main {
     font-size: 12px;
     padding: 20px;
     background: #0e0f11;
+}
+
+/* Without this the flex display above overrides the hidden attribute and
+   the opaque overlay hides every frame — the live view looks blank. */
+.live-browser-empty[hidden] {
+    display: none;
 }
 
 .live-browser-typing {

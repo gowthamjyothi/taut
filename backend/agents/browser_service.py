@@ -84,10 +84,10 @@ class BrowserService:
                     "TAUT_BROWSER_CONTROL_TOKEN": self.token,
                     "TAUT_BROWSER_PROFILE_DIR": profile_dir,
                     "TAUT_BROWSER_VIEWPORT_W": os.getenv(
-                        "TAUT_BROWSER_VIEWPORT_W", "1280"
+                        "TAUT_BROWSER_VIEWPORT_W", "1440"
                     ),
                     "TAUT_BROWSER_VIEWPORT_H": os.getenv(
-                        "TAUT_BROWSER_VIEWPORT_H", "800"
+                        "TAUT_BROWSER_VIEWPORT_H", "900"
                     ),
                 }
             )

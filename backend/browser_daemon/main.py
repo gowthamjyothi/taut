@@ -35,8 +35,8 @@ def main():
         "TAUT_BROWSER_PROFILE_DIR", str(BACKEND_DIR / "browser_profile")
     )
     viewport = (
-        int(os.getenv("TAUT_BROWSER_VIEWPORT_W", "1280")),
-        int(os.getenv("TAUT_BROWSER_VIEWPORT_H", "800")),
+        int(os.getenv("TAUT_BROWSER_VIEWPORT_W", "1440")),
+        int(os.getenv("TAUT_BROWSER_VIEWPORT_H", "900")),
     )
 
     engine = BrowserEngine(profile_dir, viewport=viewport)
