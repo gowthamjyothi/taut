@@ -1901,6 +1901,11 @@ class BrowserOpenRequest(BaseModel):
     url: str
 
 
+class BrowserNavigateRequest(BaseModel):
+    url: str
+    new_tab: bool = False
+
+
 class BrowserTabsRequest(BaseModel):
     action: str
     tab_id: str
@@ -2045,6 +2050,28 @@ async def open_url_in_shared_browser(req: BrowserOpenRequest, request: Request):
     if not _is_public_http_url(req.url):
         raise HTTPException(status_code=400, detail="Only public http/https URLs can be opened")
     try:
+        return await browser_service.call("open_tab", url=req.url)
+    except BrowserServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/browser/navigate")
+async def navigate_shared_browser(req: BrowserNavigateRequest, request: Request):
+    """The Browser tab's address bar: like a real browser, it navigates the
+    ACTIVE tab. When no tab is open yet (or the caller asked for one, the
+    "+" new-tab button) it opens the URL in a fresh tab instead, so the
+    bar always does something sensible."""
+    await _require_browser_daemon(request)
+    from taut_mcp.server.tools.browser import _is_public_http_url
+
+    if not _is_public_http_url(req.url):
+        raise HTTPException(status_code=400, detail="Only public http/https URLs can be opened")
+    try:
+        if not req.new_tab:
+            tabs = await browser_service.call("list_tabs")
+            open_tabs = [tab for tab in (tabs or {}).get("tabs", []) if tab.get("tab_id")]
+            if open_tabs:
+                return await browser_service.call("navigate", url=req.url)
         return await browser_service.call("open_tab", url=req.url)
     except BrowserServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

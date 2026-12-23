@@ -643,6 +643,94 @@ class BrowserRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 400)
 
 
+class TabAwareFakeBrowserService(FakeBrowserService):
+    """Like FakeBrowserService but list_tabs reports real tab summaries, so
+    the address-bar route's active-tab logic can be exercised."""
+
+    def __init__(self, tabs):
+        super().__init__()
+        self.tabs = list(tabs)
+
+    async def call(self, action, **arguments):
+        self.calls.append((action, arguments))
+        if action == "list_tabs":
+            return {"tabs": self.tabs}
+        return {"ok": True, "action": action}
+
+
+class BrowserNavigateRouteTests(unittest.IsolatedAsyncioTestCase):
+    """The chat Browser tab's address bar (/api/browser/navigate): a real
+    address bar navigates the ACTIVE tab, opens the first tab when none
+    exists, and the new-tab flag always opens a fresh tab."""
+
+    def _service(self, tabs):
+        service = TabAwareFakeBrowserService(tabs)
+        patcher = patch.object(server_module, "browser_service", service)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return service
+
+    async def test_navigate_requires_authentication(self):
+        from fastapi import HTTPException
+
+        self._service([{"tab_id": "tab-1", "active": True}])
+        req = SimpleNamespace(url="https://example.com", new_tab=False)
+        with self.assertRaises(HTTPException) as ctx:
+            await server_module.navigate_shared_browser(req, _fake_request())
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    async def test_navigate_rejects_private_urls(self):
+        from fastapi import HTTPException
+
+        service = self._service([{"tab_id": "tab-1", "active": True}])
+        req = SimpleNamespace(url="http://10.0.0.5:8080", new_tab=False)
+        with self.assertRaises(HTTPException) as ctx:
+            await server_module.navigate_shared_browser(
+                req, _fake_request({"email": EMAIL})
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(service.calls, [])
+
+    async def test_navigate_uses_the_active_tab_when_one_is_open(self):
+        service = self._service([
+            {"tab_id": "tab-1", "active": False},
+            {"tab_id": "tab-2", "active": True},
+        ])
+        req = SimpleNamespace(url="https://example.com", new_tab=False)
+        result = await server_module.navigate_shared_browser(
+            req, _fake_request({"email": EMAIL})
+        )
+        self.assertEqual(result, {"ok": True, "action": "navigate"})
+        self.assertEqual(
+            service.calls,
+            [("list_tabs", {}), ("navigate", {"url": "https://example.com"})],
+        )
+
+    async def test_navigate_opens_a_tab_when_none_is_open(self):
+        service = self._service([])
+        req = SimpleNamespace(url="https://example.com", new_tab=False)
+        result = await server_module.navigate_shared_browser(
+            req, _fake_request({"email": EMAIL})
+        )
+        self.assertEqual(result, {"ok": True, "action": "open_tab"})
+        self.assertEqual(
+            service.calls,
+            [("list_tabs", {}), ("open_tab", {"url": "https://example.com"})],
+        )
+
+    async def test_new_tab_flag_opens_without_listing_tabs(self):
+        service = self._service([{"tab_id": "tab-1", "active": True}])
+        req = SimpleNamespace(url="https://example.com", new_tab=True)
+        result = await server_module.navigate_shared_browser(
+            req, _fake_request({"email": EMAIL})
+        )
+        self.assertEqual(result, {"ok": True, "action": "open_tab"})
+        self.assertEqual(
+            service.calls,
+            [("open_tab", {"url": "https://example.com"})],
+        )
+
+
 class ChatBrowserAgentRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_history_requires_auth(self):
         from fastapi import HTTPException

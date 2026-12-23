@@ -1206,6 +1206,263 @@ main {
     min-height: 0;
 }
 
+/* --- Production browser chrome (chat window Browser tab) ---------------- */
+/* One compact strip: tab chips + new-tab button + status pill, then a real
+   address bar (glyph + input + Go + full screen). The QA-ish heading row is
+   gone: the tab IS the browser. */
+
+#panel-browser .live-browser-chrome {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+#panel-browser .live-browser-tabs-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+}
+
+#panel-browser .live-browser-tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.live-browser-newtab {
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #24272c;
+    border: 1px solid #3d424b;
+    border-radius: 13px;
+    color: #c7cbd1;
+    cursor: pointer;
+    padding: 0;
+}
+
+.live-browser-newtab:hover {
+    background: #2d323a;
+    color: #eceef1;
+    border-color: #4da6ff;
+}
+
+/* Status pill: a state dot (green live, amber busy, red error, gray idle)
+   plus the text — the health of the stream at a glance. */
+#chat-live-browser-panel .live-browser-status {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 45%;
+    font-size: 12px;
+    color: #c7cbd1;
+    background: #1e2024;
+    border: 1px solid #3d424b;
+    border-radius: 12px;
+    padding: 3px 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#chat-live-browser-panel .live-browser-status::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6b7280;
+}
+
+#chat-live-browser-panel .live-browser-status[data-state="live"] {
+    color: #eceef1;
+}
+
+#chat-live-browser-panel .live-browser-status[data-state="live"]::before {
+    background: #3fb950;
+    box-shadow: 0 0 5px rgba(63, 185, 80, 0.55);
+}
+
+#chat-live-browser-panel .live-browser-status[data-state="busy"]::before {
+    background: #d29922;
+}
+
+#chat-live-browser-panel .live-browser-status[data-state="error"]::before {
+    background: #f85149;
+}
+
+/* Address bar: the glyph, input, Go, and full-screen toggle read as one bar. */
+#chat-live-browser-panel .live-browser-urlbar {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    min-height: 34px;
+}
+
+#chat-live-browser-panel .live-browser-url-glyph {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px 0 10px;
+    background: #1e2024;
+    border: 1px solid #3d424b;
+    border-right: none;
+    border-radius: 6px 0 0 6px;
+    color: #6e7681;
+}
+
+#chat-live-browser-panel .live-browser-urlbar input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border-radius: 0 6px 6px 0;
+    border-left: none;
+    font-size: 13px;
+    padding: 7px 10px;
+}
+
+#chat-live-browser-panel .live-browser-urlbar input:focus,
+#chat-live-browser-panel .live-browser-urlbar:focus-within .live-browser-url-glyph {
+    border-color: #4da6ff;
+}
+
+.live-browser-go {
+    flex: 0 0 auto;
+}
+
+.live-browser-fullscreen {
+    flex: 0 0 auto;
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.live-browser-fullscreen:hover {
+    border-color: #4da6ff;
+    color: #4da6ff;
+}
+
+.live-browser-fullscreen[aria-pressed="true"] {
+    color: #4da6ff;
+    border-color: #4da6ff;
+    background: #1e2630;
+}
+
+/* Clean empty state: a centered card with quick links, like a real
+   browser's new-tab page. */
+.live-browser-empty-card {
+    max-width: 420px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.live-browser-empty-title {
+    margin: 0;
+    font-size: 15px;
+    color: #eceef1;
+    font-weight: 600;
+}
+
+.live-browser-empty-text {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: #9a9a9a;
+}
+
+.live-browser-quick {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.live-browser-quick button {
+    background: #1e2024;
+    border: 1px solid #3d424b;
+    color: #c7cbd1;
+    border-radius: 14px;
+    padding: 6px 14px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.live-browser-quick button:hover {
+    background: #2d323a;
+    color: #eceef1;
+    border-color: #4da6ff;
+}
+
+/* --- Full screen --------------------------------------------------------- */
+/* The whole browser becomes a fixed overlay: chrome on top, the live page
+   filling the rest of the screen. Esc exits (JS listener). */
+
+#panel-browser .live-browser-panel.browser-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 12px 14px 14px;
+    background: #0e0f11;
+    border-radius: 0;
+    min-height: 0;
+}
+
+#panel-browser .live-browser-panel.browser-fullscreen .live-browser-view {
+    min-height: 0;
+}
+
+#panel-browser .live-browser-panel.browser-fullscreen .live-browser-view img {
+    max-height: calc(100vh - 120px);
+}
+
+/* Floating agent toast over the full-screen view: the agent's status,
+   tool activity, and reply stream here so the user never leaves full
+   screen to see what the AI is doing. */
+.live-browser-fs-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 10001;
+    max-width: min(760px, 86vw);
+    max-height: 30vh;
+    overflow: hidden auto;
+    background: rgba(16, 18, 21, 0.92);
+    border: 1px solid #3d424b;
+    border-radius: 10px;
+    color: #eceef1;
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 10px 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    scrollbar-width: thin;
+    animation: fs-toast-in 0.18s ease-out;
+}
+
+.live-browser-fs-toast[hidden] {
+    display: none;
+}
+
+@keyframes fs-toast-in {
+    from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}
+
 /* Browser agent panel under the live browser: its messages, the tool
    activity feed, and the text area that talks to the browser agent. */
 .browser-agent-panel {
@@ -1717,6 +1974,35 @@ main {
 
     #panel-browser .window-body {
         padding: 8px;
+    }
+
+    /* The browser chrome stays usable on phones: the status pill gives the
+       tab chips room, the address bar wraps its buttons, and full screen
+       fills the small viewport exactly. */
+    #chat-live-browser-panel .live-browser-status {
+        max-width: 34%;
+        font-size: 11px;
+    }
+
+    #chat-live-browser-panel .live-browser-urlbar {
+        flex-wrap: wrap;
+    }
+
+    #chat-live-browser-panel .live-browser-urlbar input {
+        flex: 1 1 150px;
+    }
+
+    .live-browser-fullscreen {
+        min-height: 40px;
+    }
+
+    .live-browser-quick button {
+        padding: 8px 14px;
+        font-size: 13px;
+    }
+
+    .live-browser-empty-card {
+        padding: 0 6px;
     }
 
     .agent-preview-controls button {

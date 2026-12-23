@@ -172,21 +172,40 @@
                 <div class="tab-panel" id="panel-browser">
                     <div class="window-body">
                         <section class="live-browser-panel" id="chat-live-browser-panel">
-                            <div class="live-browser-heading">
-                                <h3>Live browser</h3>
-                                <span class="live-browser-status" id="chat-live-browser-status" role="status" aria-live="polite">Idle</span>
+                            <div class="live-browser-chrome">
+                                <div class="live-browser-tabs-row">
+                                    <div class="live-browser-tabs" id="chat-live-browser-tabs"></div>
+                                    <button
+                                        type="button"
+                                        class="live-browser-newtab"
+                                        id="chat-live-browser-newtab"
+                                        onclick="armChatBrowserNewTab()"
+                                        title="New tab — type an address, then press Enter">
+                                        <svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+                                    </button>
+                                    <span class="live-browser-status" id="chat-live-browser-status" role="status" aria-live="polite" data-state="idle">Idle</span>
+                                </div>
+                                <form class="live-browser-urlbar" onsubmit="openChatBrowserUrl(); return false">
+                                    <span class="live-browser-url-glyph" aria-hidden="true">
+                                        <svg viewBox="0 0 14 14" width="13" height="13"><circle cx="7" cy="7" r="5.4" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M1.6 7h10.8M7 1.6c-2.9 2.9-2.9 7.9 0 10.8M7 1.6c2.9 2.9 2.9 7.9 0 10.8" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
+                                    </span>
+                                    <input
+                                        id="chat-live-browser-url"
+                                        type="text"
+                                        placeholder="Search or enter address"
+                                        spellcheck="false"
+                                        autocomplete="off" />
+                                    <button type="submit" class="live-browser-go" title="Go to the address in this tab">Go</button>
+                                    <button
+                                        type="button"
+                                        class="live-browser-fullscreen"
+                                        id="chat-live-browser-fullscreen"
+                                        onclick="toggleChatBrowserFullscreen()"
+                                        title="Full screen (Esc exits)">
+                                        <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><path d="M1.5 5V1.5H5M9 1.5h3.5V5M12.5 9v3.5H9M5 12.5H1.5V9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                                    </button>
+                                </form>
                             </div>
-                            <div class="live-browser-tabs-row">
-                                <div class="live-browser-tabs" id="chat-live-browser-tabs"></div>
-                            </div>
-                            <form class="live-browser-urlbar" onsubmit="openChatBrowserUrl(); return false">
-                                <input
-                                    id="chat-live-browser-url"
-                                    type="text"
-                                    placeholder="Open a public URL (https://…)"
-                                    spellcheck="false" />
-                                <button type="submit">Open</button>
-                            </form>
                             <div class="live-browser-view" id="chat-live-browser-view">
                                 <img
                                     id="chat-live-browser-frame"
@@ -195,13 +214,24 @@
                                     onclick="chatLiveBrowserClick(event)"
                                     onwheel="chatLiveBrowserWheel(event)" />
                                 <div class="live-browser-empty" id="chat-live-browser-empty">
-                                    The browser is idle. Open any URL above, or ask the browser agent below — it opens, reads, and clicks pages for you.
+                                    <div class="live-browser-empty-card">
+                                        <p class="live-browser-empty-title">Nothing is open</p>
+                                        <p class="live-browser-empty-text">Type an address above and press Enter — or tell the browser agent below what to do. Pages open live in this view, and everything the agent clicks happens here.</p>
+                                        <div class="live-browser-quick">
+                                            <button type="button" onclick="chatBrowserQuickUrl('https://www.youtube.com')">youtube.com</button>
+                                            <button type="button" onclick="chatBrowserQuickUrl('https://www.wikipedia.org')">wikipedia.org</button>
+                                            <button type="button" onclick="chatBrowserQuickUrl('https://github.com')">github.com</button>
+                                            <button type="button" onclick="chatBrowserQuickUrl('https://news.ycombinator.com')">news.ycombinator.com</button>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
+                            <div class="live-browser-fs-toast" id="chat-live-browser-fs-toast" hidden></div>
                             <!-- No typing controls or hint text: the view is a
                                  real browser — click it to click the page,
                                  scroll with the wheel, and watch the agent
-                                 work. The URL bar and tabs drive it. -->
+                                 work. The address bar, tabs, and full screen
+                                 drive it. -->
                         </section>
                         <!-- Browser agent chat (chat window): talks to the chat
                              browser agent endpoint with the full browser tool
@@ -211,7 +241,7 @@
                                 <h3>Browser agent</h3>
                             </div>
                             <p class="browser-agent-hint">
-                                Tell it what to do — it acts in the live browser above and replies here. Saved with this chat.
+                                Tell it what to do — it opens, clicks, and reads pages in the live browser above, then replies here. Messages are saved with this chat.
                             </p>
                             <p class="browser-agent-status" id="chat-browser-agent-status" role="status" aria-live="polite"></p>
                             <div class="browser-agent-messages" id="chat-browser-agent-messages"></div>
@@ -219,8 +249,9 @@
                                 <textarea
                                     id="chat-browser-agent-input"
                                     rows="2"
-                                    placeholder="Ask the browser agent, for example: open https://example.com and summarize it"></textarea>
-                                <button type="button" id="chat-browser-agent-send" onclick="sendChatBrowserAgentMessage()">Send</button>
+                                    placeholder="For example: open youtube.com and play the first video"
+                                    onkeydown="if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { sendChatBrowserAgentMessage(); }"></textarea>
+                                <button type="button" id="chat-browser-agent-send" onclick="sendChatBrowserAgentMessage()" title="Ctrl+Enter also sends">Send</button>
                             </form>
                         </section>
                     </div>
@@ -3237,6 +3268,13 @@
         let chat_live_browser_source = null;
         let chat_live_browser_tabs = [];
         let chat_browser_agent_running = false;
+        // One-shot "new tab" arm: the tab strip's + button focuses the
+        // address bar and makes the NEXT Go open a fresh tab (Chrome's
+        // new-tab flow) instead of navigating the active one.
+        let chat_live_browser_new_tab_armed = false;
+        // Fullscreen agent toast: the floating status line shown over the
+        // full-screen live view while the browser agent works.
+        let chat_browser_fs_toast_timer = null;
         let chat_browser_agent_loaded_chat = null;
         // Live tool-activity rows for the running browser agent: one entry
         // per activity_id, updated from "running" to completed/error.
@@ -3304,7 +3342,25 @@
         function setChatLiveBrowserStatus(text)
         {
             const status = document.getElementById("chat-live-browser-status");
-            if (status) status.textContent = text;
+            if (!status) return;
+            status.textContent = text;
+            // Status pill state: green when live, amber while busy, red on
+            // errors, gray when idle — the same dot language as the tabs.
+            const value = (text || "").toLowerCase();
+            let state = "idle";
+            if (value === "live") state = "live";
+            else if (
+                value.startsWith("connecting")
+                || value.startsWith("reconnecting")
+                || value.startsWith("opening")
+            ) state = "busy";
+            else if (
+                value.includes("error")
+                || value.includes("failed")
+                || value.includes("closed")
+                || value.includes("could not")
+            ) state = "error";
+            status.dataset.state = state;
         }
 
         function showChatLiveBrowserFrame(event)
@@ -3315,6 +3371,13 @@
             if (event.jpeg) {
                 frame.src = "data:image/jpeg;base64," + event.jpeg;
                 if (empty) empty.hidden = true;
+                // The first frame after "Opening ..." means the page is on
+                // screen: the pill flips to Live like a real browser.
+                const status = document.getElementById("chat-live-browser-status");
+                if (status
+                    && status.textContent.toLowerCase().startsWith("opening")) {
+                    setChatLiveBrowserStatus("Live");
+                }
             }
         }
 
@@ -3395,22 +3458,107 @@
             const input = document.getElementById("chat-live-browser-url");
             const url = (input.value || "").trim();
             if (!url) return;
-            let target = url;
+            input.value = "";
+            await chatBrowserGo(url);
+        }
+
+        async function chatBrowserQuickUrl(url)
+        {
+            await chatBrowserGo(url);
+        }
+
+        async function chatBrowserGo(rawUrl)
+        {
+            // The address bar behaves like a real browser: Enter navigates
+            // the ACTIVE tab; the tab strip's + arms a one-shot new tab.
+            // When no tab is open the server opens one either way.
+            let target = (rawUrl || "").trim();
+            if (!target) return;
             if (!/^https?:\/\//i.test(target)) target = "https://" + target;
+            const newTab = chat_live_browser_new_tab_armed;
+            chat_live_browser_new_tab_armed = false;
             setChatLiveBrowserStatus("Opening " + target);
             try {
-                const response = await fetch("/api/browser/open", {
+                const response = await fetch("/api/browser/navigate", {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({url: target}),
+                    body: JSON.stringify({url: target, new_tab: newTab}),
                 });
                 if (!response.ok) {
-                    throw new Error(await getErrorMessage(response, "Could not open the URL"));
+                    throw new Error(await getErrorMessage(response, "Could not open the address"));
                 }
-                input.value = "";
             } catch (error) {
-                setChatLiveBrowserStatus(error.message || "Could not open the URL");
+                setChatLiveBrowserStatus(error.message || "Could not open the address");
             }
+        }
+
+        function armChatBrowserNewTab()
+        {
+            chat_live_browser_new_tab_armed = true;
+            const input = document.getElementById("chat-live-browser-url");
+            if (input) {
+                input.focus();
+                input.select();
+            }
+        }
+
+        // --- Full screen -------------------------------------------------------
+        // The whole browser (tab strip, address bar, live view) becomes a
+        // fixed overlay covering the viewport: the live page renders full
+        // screen, clicks and wheel keep working (the click mapping scales by
+        // the frame's own pixel size), and Esc exits.
+
+        function chatBrowserFullscreenActive()
+        {
+            const panel = document.getElementById("chat-live-browser-panel");
+            return !!panel && panel.classList.contains("browser-fullscreen");
+        }
+
+        function toggleChatBrowserFullscreen()
+        {
+            const panel = document.getElementById("chat-live-browser-panel");
+            if (!panel) return;
+            const active = panel.classList.toggle("browser-fullscreen");
+            const button = document.getElementById("chat-live-browser-fullscreen");
+            if (button) {
+                button.title = active
+                    ? "Exit full screen (Esc)"
+                    : "Full screen (Esc exits)";
+                button.setAttribute("aria-pressed", active ? "true" : "false");
+            }
+            if (active) {
+                chatBrowserFsToast("Full screen \u2014 press Esc to exit", 2500);
+            } else {
+                clearTimeout(chat_browser_fs_toast_timer);
+                chat_browser_fs_toast_timer = null;
+                const toast = document.getElementById("chat-live-browser-fs-toast");
+                if (toast) toast.hidden = true;
+            }
+        }
+
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && chatBrowserFullscreenActive()) {
+                toggleChatBrowserFullscreen();
+            }
+        });
+
+        function chatBrowserFsToast(text, ms = 3500)
+        {
+            // The floating status line over the full-screen view: mirrors the
+            // browser agent's status, tool activity, and final reply so the
+            // user never has to leave full screen to see what the AI is doing.
+            if (!chatBrowserFullscreenActive() || !text) return;
+            const toast = document.getElementById("chat-live-browser-fs-toast");
+            if (!toast) return;
+            toast.textContent = text;
+            toast.hidden = false;
+            toast.classList.add("fs-toast-show");
+            clearTimeout(chat_browser_fs_toast_timer);
+            chat_browser_fs_toast_timer = setTimeout(() => {
+                toast.classList.remove("fs-toast-show");
+                toast.hidden = true;
+                chat_browser_fs_toast_timer = null;
+            }, ms);
         }
 
         async function switchChatLiveBrowserTab(tab_id)
@@ -3509,6 +3657,9 @@
             entry.textContent = "\u2192 " + label + target + mark;
             entry.classList.toggle("activity-error", event.status === "error");
             entry.scrollIntoView({block: "end"});
+            // Full screen mirrors every action in the floating toast: the
+            // user literally watches the AI open, click, and read pages.
+            chatBrowserFsToast("\u2192 " + label + target + mark);
         }
 
         async function runChatBrowserAgent(prompt)
@@ -3524,7 +3675,10 @@
                 if (prompt) {
                     renderChatBrowserAgentMessage({role: "user", content: prompt});
                 }
-                if (status) status.textContent = "Starting the browser agent...";
+                if (status) {
+                    status.textContent = "Starting the browser agent...";
+                }
+                chatBrowserFsToast("Starting the browser agent...");
                 connectChatLiveBrowser();
                 const response = await fetch(
                     "/api/chat/" + encodeURIComponent(chat_id) + "/browser_agent",
@@ -3541,6 +3695,7 @@
                     if (!event || typeof event !== "object") return;
                     if (event.type === "status") {
                         if (event.text && status) status.textContent = event.text;
+                        chatBrowserFsToast(event.text);
                     } else if (event.type === "tool_activity") {
                         showChatBrowserActivity(event);
                     } else if (event.type === "browser_agent_delta") {
@@ -3562,6 +3717,9 @@
                             content: event.content,
                         });
                         if (status) status.textContent = "Browser agent finished.";
+                        // The final reply stays on the full-screen toast
+                        // longer so the user can read it without leaving.
+                        chatBrowserFsToast(event.content, 8000);
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Browser agent failed");
                     }
@@ -3573,6 +3731,7 @@
                 entry.textContent = error.message || "Browser agent failed";
                 document.getElementById("chat-browser-agent-messages").append(entry);
                 if (status) status.textContent = "";
+                chatBrowserFsToast(error.message || "Browser agent failed", 5000);
             } finally {
                 setChatBrowserAgentRunning(false);
             }
