@@ -34,6 +34,13 @@ services:
         sync: false
       - key: github_secret
         sync: false
+      # Google OAuth client (Login with Google + the Gmail / Google Tasks /
+      # Calendar tools). The same client id / secret from the Google Cloud
+      # Console; set them here to turn the Google login and plugin on.
+      - key: google_client_id
+        sync: false
+      - key: google_client_secret
+        sync: false
       - key: TAUT_BROWSER_PROFILE_DIR
         sync: false
       # After this many idle seconds (no open live view, no browser

@@ -301,12 +301,66 @@ context budget applies to every request regardless of which provider or key
 served it.
 
 To let an agent inspect, click, and check console errors in a running preview,
-nothing extra is required — the shared Chromium browser daemon starts with the
-backend. Ask the agent to check the app in the browser; its navigation is
-restricted to the preview origin during those checks, while `browser_open`
-and `browser_search` reach the public internet. The daemon needs
-`playwright install chromium` once on the host (Render's build command does
-this automatically).
+nothing extra is required — the shared Chromium browser daemon starts lazily
+on the first browser request (opening the Browser tab, running a preview, or
+an agent browser check) and is torn down again after
+`TAUT_BROWSER_IDLE_SHUTDOWN_SECONDS` of idle time, so a 512MB instance only
+holds Chromium's memory while the browser is actually used. Ask the agent to
+check the app in the browser; its navigation is restricted to the preview
+origin during those checks, while `browser_open` and `browser_search` reach
+the public internet. The daemon needs `playwright install chromium` once on
+the host (Render's build command does this automatically).
+
+## Google: Login with Google, Gmail, Tasks, and Calendar
+
+The auth page offers **Login with Google** next to Login with GitHub, and
+the same login wires the user's Google account into both the chat and the
+agent:
+
+- **Chat**: after logging in with Google, the chat model can call
+  `gmail_search`, `gmail_read`, `gmail_send`, `gmail_reply`, `tasks_list`,
+  `tasks_create`, `tasks_complete`, `calendar_list_events`, and
+  `calendar_create_event` ("check my inbox", "create a task to…",
+  "schedule a meeting tomorrow at 3pm").
+- **Agent**: the "+ plugin" picker has a **Google (Gmail, Tasks,
+  Calendar)** plugin whose tools are the same set, running on the user's
+  connected account.
+
+Setup (once):
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/) project
+   that owns your OAuth client, enable the **Gmail API**, **Google Tasks
+   API**, and **Google Calendar API**.
+2. On the OAuth consent screen, add the scopes `openid`, `email`,
+   `profile`, `.../auth/gmail.readonly`, `.../auth/gmail.send`,
+   `.../auth/tasks`, and `.../auth/calendar.events`, then publish the app
+   (or add your Google account as a test user while it is in testing).
+3. On the OAuth client, add the authorized redirect URI
+   `https://taut.twss.shop/api/auth/google/callback` (and
+   `http://localhost:8000/api/auth/google/callback` for local dev).
+4. Set the `google_client_id` and `google_client_secret` environment
+   variables on Render — the same client id / secret you already created.
+5. Create the token table once in Supabase:
+
+```sql
+create table if not exists taut_google_accounts (
+    email text primary key,
+    google_email text,
+    name text,
+    picture text,
+    access_token text,
+    refresh_token text,
+    token_expires_at bigint,
+    scope text,
+    updated_at timestamptz default now()
+);
+alter table taut_google_accounts enable row level security;
+```
+
+The backend stores only the refresh token per user (the short-lived
+access token is refreshed on demand), never exposes it to the browser, and
+scopes every tool call to the signed-in user's own account. Without the
+env vars or the table, the Google login and tools simply stay hidden.
 
 ## Render deployment and preview safety
 

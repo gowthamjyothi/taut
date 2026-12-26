@@ -233,5 +233,100 @@ class McpServerWebToolsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("list_files", tools)
 
 
+class _FakeGoogleTable:
+    def __init__(self, rows=None):
+        self.rows = rows if rows is not None else []
+
+    def select(self, *_columns):
+        return self
+
+    def eq(self, *_args):
+        return self
+
+    def limit(self, _count):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=self.rows)
+
+
+class McpServerGoogleToolsIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    """Spawn the real MCP server and list its Google tools.
+
+    The google plugin only hands the connected Google account (refresh
+    token) to the MCP subprocess when the plugin is enabled for the agent
+    and the user logged in with Google.
+    """
+
+    AGENT_ID = "agent-google-itest"
+
+    async def _list_tool_names(self, responses, google_rows=None):
+        manager = _manager_without_init()
+        manager.db = SimpleNamespace(
+            table=lambda _name: _FakeGoogleTable(google_rows)
+        )
+        workspace = WORKSPACES_DIR / self.AGENT_ID
+        try:
+            with (
+                patch.object(
+                    AgentManager,
+                    "_restore_local_workspace",
+                    new=AsyncMock(),
+                ),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "google_client_id": "cid",
+                        "google_client_secret": "csecret",
+                    },
+                    clear=False,
+                ),
+            ):
+                async with manager._mcp_session(
+                    self.AGENT_ID, responses, email="user@example.test"
+                ) as session:
+                    listing = await session.list_tools()
+            return {tool.name for tool in listing.tools}
+        finally:
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
+
+    async def test_google_tools_registered_when_plugin_on_and_logged_in(self):
+        tools = await self._list_tool_names(
+            {"plugins": ["google", "web"]},
+            google_rows=[{"refresh_token": "rt"}],
+        )
+        for name in (
+            "gmail_search",
+            "gmail_read",
+            "gmail_send",
+            "gmail_reply",
+            "tasks_list",
+            "tasks_create",
+            "tasks_complete",
+            "calendar_list_events",
+            "calendar_create_event",
+        ):
+            self.assertIn(name, tools)
+
+    async def test_google_tools_absent_when_plugin_off(self):
+        tools = await self._list_tool_names(
+            {"plugins": ["web"]},
+            google_rows=[{"refresh_token": "rt"}],
+        )
+        self.assertNotIn("gmail_search", tools)
+        self.assertNotIn("calendar_create_event", tools)
+        # Web tools still register.
+        self.assertIn("web_search", tools)
+
+    async def test_google_tools_absent_when_not_logged_in(self):
+        tools = await self._list_tool_names(
+            {"plugins": ["google"]},
+            google_rows=[],
+        )
+        self.assertNotIn("gmail_search", tools)
+        self.assertNotIn("tasks_create", tools)
+
+
 if __name__ == "__main__":
     unittest.main()

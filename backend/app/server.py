@@ -32,8 +32,10 @@ import hmac
 import mimetypes
 import re
 import secrets
+import time
 import zipfile
 from collections import OrderedDict
+from datetime import datetime, timezone
 from typing import Literal
 
 from agents.manager import (
@@ -48,6 +50,13 @@ from agents.storage import WorkspaceStorageError
 from app import github_app
 from mcp.shared.exceptions import McpError
 from openai import APIError
+from taut_mcp.server.tools.google import (
+    GoogleClient,
+    GoogleError,
+    build_google_auth_url,
+    exchange_code_for_tokens,
+    fetch_google_userinfo,
+)
 from llm.llm import (
     LLMClient,
     UserLLMClient,
@@ -422,6 +431,200 @@ CHAT_FILE_TOOLS = [
 CHAT_FILE_TOOL_NAMES = {"create_file", "edit_file", "patch_file"}
 CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS
 
+# --- Google (Gmail, Tasks, Calendar) chat tools ---------------------------
+#
+# Offered only to users who logged in with Google (a stored refresh token):
+# the same capability the agent's "google" plugin has, callable straight
+# from the chat tab.
+
+CHAT_GOOGLE_PROMPT_ADDON = (
+    " You also have Google tools wired to the user's own Google account: "
+    "gmail_search searches their Gmail, gmail_read reads one message, "
+    "gmail_send sends an email, gmail_reply replies in a thread, "
+    "tasks_list lists Google Tasks, tasks_create creates one, "
+    "tasks_complete completes one, calendar_list_events lists upcoming "
+    "Google Calendar events, and calendar_create_event creates an event. "
+    "Use them whenever the user asks about their mail, tasks, or "
+    "calendar, such as 'check my inbox', 'search for the invoice email', "
+    "'create a task to call the bank', or 'schedule a meeting tomorrow "
+    "at 3pm'. For actions that change the account (gmail_send, "
+    "gmail_reply, tasks_create, tasks_complete, calendar_create_event) "
+    "do exactly what the user asked and nothing more, and report what "
+    "you did; if the request is ambiguous, ask before acting. Never "
+    "invent message ids or event ids: list or search first, then use the "
+    "real ids in your result."
+)
+
+CHAT_GOOGLE_TOOL_NAMES = {
+    "gmail_search",
+    "gmail_read",
+    "gmail_send",
+    "gmail_reply",
+    "tasks_list",
+    "tasks_create",
+    "tasks_complete",
+    "calendar_list_events",
+    "calendar_create_event",
+}
+
+
+def _chat_google_tool(name, description, properties, required):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            },
+        },
+    }
+
+
+CHAT_GOOGLE_TOOLS = [
+    _chat_google_tool(
+        "gmail_search",
+        "Search the signed-in user's Gmail (supports Gmail operators "
+        "like from:, subject:, newer_than:).",
+        {
+            "query": {"type": "string"},
+            "max_results": {"type": "integer", "default": 10},
+        },
+        ["query"],
+    ),
+    _chat_google_tool(
+        "gmail_read",
+        "Read one Gmail message in full by its id.",
+        {
+            "message_id": {"type": "string"},
+        },
+        ["message_id"],
+    ),
+    _chat_google_tool(
+        "gmail_send",
+        "Send an email from the user's Gmail account.",
+        {
+            "to": {"type": "string", "description": "Comma-separated addresses."},
+            "subject": {"type": "string"},
+            "body": {"type": "string"},
+            "cc": {"type": "string"},
+        },
+        ["to", "subject", "body"],
+    ),
+    _chat_google_tool(
+        "gmail_reply",
+        "Reply to one Gmail message, keeping it in its thread.",
+        {
+            "message_id": {"type": "string"},
+            "body": {"type": "string"},
+        },
+        ["message_id", "body"],
+    ),
+    _chat_google_tool(
+        "tasks_list",
+        "List the user's Google Tasks.",
+        {"max_results": {"type": "integer", "default": 25}},
+        [],
+    ),
+    _chat_google_tool(
+        "tasks_create",
+        "Create a Google Task on the user's default task list.",
+        {
+            "title": {"type": "string"},
+            "notes": {"type": "string"},
+            "due": {
+                "type": "string",
+                "description": "Date (2026-12-31) or full timestamp.",
+            },
+        },
+        ["title"],
+    ),
+    _chat_google_tool(
+        "tasks_complete",
+        "Mark one Google Task as completed by id.",
+        {"task_id": {"type": "string"}},
+        ["task_id"],
+    ),
+    _chat_google_tool(
+        "calendar_list_events",
+        "List the user's upcoming Google Calendar events.",
+        {
+            "max_results": {"type": "integer", "default": 10},
+            "days": {"type": "integer", "default": 31},
+        },
+        [],
+    ),
+    _chat_google_tool(
+        "calendar_create_event",
+        "Create an event on the user's primary Google Calendar.",
+        {
+            "title": {"type": "string"},
+            "start": {
+                "type": "string",
+                "description": "Date (2026-12-31, all-day) or timestamp "
+                "(2026-12-31T15:00).",
+            },
+            "end": {"type": "string"},
+            "description": {"type": "string"},
+            "location": {"type": "string"},
+        },
+        ["title", "start"],
+    ),
+]
+
+# One GoogleClient per signed-in email, cached so the short-lived access
+# token survives across chat requests instead of a fresh refresh on
+# every message.
+_GOOGLE_CLIENTS: dict[str, GoogleClient] = {}
+
+
+def _google_env_config():
+    """The app-level Google OAuth client, or None when TAUT has no
+    google_client_id / google_client_secret configured (Google login and
+    tools stay hidden)."""
+    client_id = (os.getenv("google_client_id") or "").strip()
+    client_secret = (os.getenv("google_client_secret") or "").strip()
+    if not client_id or not client_secret:
+        return None
+    return client_id, client_secret
+
+
+def _google_client_for(email: str) -> GoogleClient | None:
+    """The signed-in user's Google client, or None when they never logged
+    in with Google (or the connection is not configured)."""
+    config = _google_env_config()
+    if config is None:
+        return None
+    try:
+        result = (
+            sup.table("taut_google_accounts")
+            .select("refresh_token")
+            .eq("email", email)
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        # The table may not exist yet; Google tools simply stay hidden.
+        return None
+    rows = getattr(result, "data", None) or []
+    refresh_token = (
+        rows[0].get("refresh_token")
+        if rows and isinstance(rows[0], dict)
+        else None
+    )
+    if not refresh_token:
+        return None
+    cached = _GOOGLE_CLIENTS.get(email)
+    if cached is not None and cached.refresh_token == refresh_token:
+        return cached
+    client = GoogleClient(
+        config[0], config[1], refresh_token, account_email=email
+    )
+    _GOOGLE_CLIENTS[email] = client
+    return client
+
 # Chat files live in temporary memory: an LRU of chats, each holding a
 # small ordered map of path -> content. Nothing is persisted and a server
 # restart clears them, which the frontend states in its Files tab.
@@ -633,8 +836,18 @@ def _chat_tool_patch_file(chat_id: str, arguments: dict) -> dict:
     return {"path": path, "updated": True, "hunks_applied": hunks}
 
 
-async def run_chat_tool(chat_id: str, name: str, arguments: dict):
-    """Run one chat tool call; raises ValueError for unknown tools."""
+async def run_chat_tool(
+    chat_id: str,
+    name: str,
+    arguments: dict,
+    google_client: GoogleClient | None = None,
+):
+    """Run one chat tool call; raises ValueError for unknown tools.
+
+    google_client carries the signed-in user's Google connection (None
+    when they never logged in with Google), and Google tool calls turn
+    into clean error payloads instead of hard failures.
+    """
     if name == "web_search":
         from taut_mcp.server.tools.web import search_web
 
@@ -649,6 +862,60 @@ async def run_chat_tool(chat_id: str, name: str, arguments: dict):
             arguments["url"],
             max_chars=arguments.get("max_chars", 8000),
         )
+    if name in CHAT_GOOGLE_TOOL_NAMES:
+        if google_client is None:
+            return {
+                "error": (
+                    "Google is not connected; log in with Google and try again"
+                )
+            }
+        if name == "gmail_search":
+            return await google_client.gmail_search(
+                arguments["query"],
+                max_results=arguments.get("max_results", 10),
+            )
+        if name == "gmail_read":
+            return await google_client.gmail_read(
+                arguments["message_id"],
+                max_chars=arguments.get("max_chars", 20000),
+            )
+        if name == "gmail_send":
+            return await google_client.gmail_send(
+                arguments["to"],
+                arguments["subject"],
+                arguments["body"],
+                cc=arguments.get("cc", ""),
+            )
+        if name == "gmail_reply":
+            return await google_client.gmail_reply(
+                arguments["message_id"],
+                arguments["body"],
+            )
+        if name == "tasks_list":
+            return await google_client.tasks_list(
+                max_results=arguments.get("max_results", 25),
+            )
+        if name == "tasks_create":
+            return await google_client.tasks_create(
+                arguments["title"],
+                notes=arguments.get("notes", ""),
+                due=arguments.get("due", ""),
+            )
+        if name == "tasks_complete":
+            return await google_client.tasks_complete(arguments["task_id"])
+        if name == "calendar_list_events":
+            return await google_client.calendar_list_events(
+                max_results=arguments.get("max_results", 10),
+                days=arguments.get("days", 31),
+            )
+        if name == "calendar_create_event":
+            return await google_client.calendar_create_event(
+                arguments["title"],
+                arguments["start"],
+                end=arguments.get("end", ""),
+                description=arguments.get("description", ""),
+                location=arguments.get("location", ""),
+            )
     if name == "create_file":
         return _chat_tool_create_file(chat_id, arguments)
     if name == "edit_file":
@@ -669,6 +936,24 @@ def chat_tool_status(name: str) -> str:
         return "Editing file..."
     if name == "patch_file":
         return "Patching file..."
+    if name == "gmail_search":
+        return "Searching your Gmail..."
+    if name == "gmail_read":
+        return "Reading the email..."
+    if name == "gmail_send":
+        return "Sending the email..."
+    if name == "gmail_reply":
+        return "Replying to the email..."
+    if name == "tasks_list":
+        return "Listing your Google Tasks..."
+    if name == "tasks_create":
+        return "Creating the Google Task..."
+    if name == "tasks_complete":
+        return "Completing the Google Task..."
+    if name == "calendar_list_events":
+        return "Checking your Google Calendar..."
+    if name == "calendar_create_event":
+        return "Creating the calendar event..."
     return "Using the web..."
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
@@ -917,12 +1202,19 @@ async def _chat_stream(req, email, client, byok=False):
         raise HTTPException(status_code=404, detail="Chat not found")
 
     chat_row = chat_result.data[0]
-    # The system prompt steers the model between the two modes: call the
-    # web or file tools when it wants them, otherwise just answer
+    # The system prompt steers the model between the modes: call the web,
+    # file, or Google tools when it wants them, otherwise just answer
     # normally. It is injected fresh on every request and the persistence
     # filter below keeps it out of the saved chat history.
+    google_client = _google_client_for(email)
+    if google_client is not None:
+        tools = CHAT_TOOLS + CHAT_GOOGLE_TOOLS
+        system_prompt = CHAT_SYSTEM_PROMPT + CHAT_GOOGLE_PROMPT_ADDON
+    else:
+        tools = CHAT_TOOLS
+        system_prompt = CHAT_SYSTEM_PROMPT
     messages = [
-        {"role": "system", "content": CHAT_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         *chat_messages_from_row(chat_row),
         {"role": "user", "content": req.user_prompt},
     ]
@@ -930,15 +1222,16 @@ async def _chat_stream(req, email, client, byok=False):
     async def stream_chat():
         parts = []
         try:
-            # Give the chat the agent's web and file capability: the model
-            # may call web_search / web_read / create_file / edit_file /
-            # patch_file before it answers, over a small capped tool loop
-            # (a plain chat must never spin forever).
+            # Give the chat the agent's web, file, and (when connected)
+            # Google capability: the model may call web_search / web_read /
+            # create_file / edit_file / patch_file / the gmail_, tasks_,
+            # and calendar_ tools before it answers, over a small capped
+            # tool loop (a plain chat must never spin forever).
             for _round in range(CHAT_WEB_TOOL_ROUNDS + 1):
                 stream = await client.create_completion(
                     model=client.model,
                     messages=messages,
-                    tools=CHAT_TOOLS,
+                    tools=tools,
                     tool_choice="auto",
                     reasoning_effort=req.effort,
                     stream=True,
@@ -988,7 +1281,10 @@ async def _chat_stream(req, email, client, byok=False):
                         arguments = json.loads(call["function"]["arguments"])
                         if not isinstance(arguments, dict):
                             raise ValueError("Tool arguments must be a JSON object")
-                        result = await run_chat_tool(req.chat_id, name, arguments)
+                        result = await run_chat_tool(
+                            req.chat_id, name, arguments,
+                            google_client=google_client,
+                        )
                     except Exception as exc:
                         result = {"error": str(exc) or "The tool failed"}
                     messages.append({
@@ -2168,6 +2464,152 @@ async def github_callback(code: str, request: Request):
     request.session["email"] = email
     request.session["user"] = github_user.get("login")
     request.session["github_token"] = access_token
+
+    return RedirectResponse("/")
+
+
+# --- Login with Google ------------------------------------------------------
+
+
+def _google_redirect_uri(request: Request) -> str:
+    """The Google OAuth redirect URI for the origin of this HTTP request.
+
+    Google matches the redirect_uri against the authorized redirect URIs
+    registered on the OAuth client, so it must follow the origin the user
+    is actually visiting: local development signs in from
+    http://localhost:8000 while production signs in from
+    https://taut.twss.shop. An explicit google_redirect_uri environment
+    override still wins.
+    """
+    configured = (os.getenv("google_redirect_uri") or "").strip()
+    if configured:
+        return configured
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    scheme = forwarded_proto.split(",")[0].strip() or request.url.scheme
+    host = request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}/api/auth/google/callback"
+
+
+async def _upsert_google_account(email: str, token_data: dict, userinfo: dict):
+    """Persist the Google login per user (taut_google_accounts, one row
+    per email) so chat requests and background agent runs can use the
+    account beyond the session cookie. Best effort: when the table does
+    not exist yet the sign-in still works, only the Google tools stay
+    unavailable until the table is created in Supabase."""
+    refresh_token = token_data.get("refresh_token")
+    try:
+        expires_in = int(token_data.get("expires_in", 3600))
+    except (TypeError, ValueError):
+        expires_in = 3600
+    payload = {
+        "email": email,
+        "google_email": email,
+        "name": userinfo.get("name") or "",
+        "picture": userinfo.get("picture") or "",
+        "access_token": token_data.get("access_token") or "",
+        "token_expires_at": int(time.time() + max(60, expires_in)),
+        "scope": token_data.get("scope") or "",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        if not refresh_token:
+            # Google only returns refresh_token on the first consent;
+            # a later login must keep the stored one.
+            existing = (
+                sup.table("taut_google_accounts")
+                .select("refresh_token")
+                .eq("email", email)
+                .limit(1)
+                .execute()
+            )
+            rows = getattr(existing, "data", None) or []
+            refresh_token = (
+                rows[0].get("refresh_token")
+                if rows and isinstance(rows[0], dict)
+                else None
+            )
+        if refresh_token:
+            payload["refresh_token"] = refresh_token
+        sup.table("taut_google_accounts").upsert(
+            payload, on_conflict="email"
+        ).execute()
+    except Exception:
+        logger.warning(
+            "Could not save the Google account connection. Create the "
+            "taut_google_accounts table in Supabase (see README) so the "
+            "Google tools work.",
+            exc_info=True,
+        )
+    # Whatever the DB did: a cached client must never outlive the login.
+    stale = _GOOGLE_CLIENTS.pop(email, None)
+    if stale is not None:
+        try:
+            await stale.aclose()
+        except Exception:
+            pass
+
+
+@app.get("/api/auth/google")
+async def google_login(request: Request):
+    config = _google_env_config()
+    if config is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Google login is not configured: set the google_client_id "
+                "and google_client_secret environment variables"
+            ),
+        )
+    state = secrets.token_urlsafe(24)
+    redirect_uri = _google_redirect_uri(request)
+    request.session["google_oauth_state"] = state
+    request.session["google_redirect_uri"] = redirect_uri
+    return RedirectResponse(
+        build_google_auth_url(config[0], redirect_uri, state)
+    )
+
+
+@app.get("/api/auth/google/callback")
+async def google_callback(request: Request, code: str, state: str = ""):
+    expected_state = request.session.pop("google_oauth_state", None)
+    if not expected_state or state != expected_state:
+        raise HTTPException(
+            status_code=400,
+            detail="The Google sign-in expired; start the login again",
+        )
+    config = _google_env_config()
+    if config is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Google login is not configured",
+        )
+    redirect_uri = (
+        request.session.pop("google_redirect_uri", None)
+        or _google_redirect_uri(request)
+    )
+    try:
+        token_data = await exchange_code_for_tokens(
+            code, config[0], config[1], redirect_uri
+        )
+        userinfo = await fetch_google_userinfo(token_data["access_token"])
+    except GoogleError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Google request timed out; check your internet connection and try again.",
+        ) from exc
+
+    google_email = (userinfo.get("email") or "").strip()
+    if not google_email or not userinfo.get("email_verified", True):
+        raise HTTPException(
+            status_code=400,
+            detail="Google did not return a verified account email",
+        )
+
+    await _upsert_google_account(google_email, token_data, userinfo)
+    request.session["email"] = google_email
+    request.session["user"] = userinfo.get("name") or google_email
 
     return RedirectResponse("/")
 

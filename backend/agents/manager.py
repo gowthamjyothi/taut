@@ -784,6 +784,47 @@ class AgentManager:
             )
         }
 
+    def _google_environment(self, email: str | None, responses: dict) -> dict:
+        """Env vars that hand the agent's connected Google account (Gmail,
+        Google Tasks, and Google Calendar tools) to the MCP subprocess.
+
+        Empty unless the google plugin is enabled for this agent, TAUT has
+        google_client_id / google_client_secret configured, and the user
+        has logged in with Google (a stored refresh token). Any failure —
+        including a missing taut_google_accounts table — simply disables
+        the Google tools for this run.
+        """
+        if not email or "google" not in self._agent_plugins(responses):
+            return {}
+        client_id = (os.getenv("google_client_id") or "").strip()
+        client_secret = (os.getenv("google_client_secret") or "").strip()
+        if not client_id or not client_secret:
+            return {}
+        try:
+            result = (
+                self.db.table("taut_google_accounts")
+                .select("refresh_token")
+                .eq("email", email)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            return {}
+        rows = getattr(result, "data", None) or []
+        refresh_token = (
+            rows[0].get("refresh_token")
+            if rows and isinstance(rows[0], dict)
+            else None
+        )
+        if not refresh_token:
+            return {}
+        return {
+            "TAUT_GOOGLE_CLIENT_ID": client_id,
+            "TAUT_GOOGLE_CLIENT_SECRET": client_secret,
+            "TAUT_GOOGLE_REFRESH_TOKEN": refresh_token,
+            "TAUT_GOOGLE_ACCOUNT_EMAIL": email,
+        }
+
     @asynccontextmanager
     async def _mcp_session(
         self,
@@ -791,6 +832,7 @@ class AgentManager:
         responses: dict | None = None,
         browser_preview_url: str | None = None,
         restore_workspace: bool = True,
+        email: str | None = None,
     ):
         responses = responses if responses is not None else {}
         workspace_path = self._workspace_path(agent_id)
@@ -798,6 +840,11 @@ class AgentManager:
             await self._restore_local_workspace(agent_id, responses)
         github_connection = self._github_connection(responses)
         web_enabled = "web" in self._agent_plugins(responses)
+        # The connected Google account of the user who owns this agent
+        # (Gmail / Google Tasks / Google Calendar tools). Empty unless
+        # the google plugin is enabled, TAUT is configured, and the user
+        # logged in with Google.
+        google_env = self._google_environment(email, responses)
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -811,6 +858,7 @@ class AgentManager:
                 "TAUT_WEB_ENABLED": str(web_enabled).lower(),
                 "TAUT_BROWSER_ENABLED": str(browser_preview_url is not None).lower(),
                 "TAUT_BROWSER_PREVIEW_URL": browser_preview_url or "",
+                **google_env,
                 # The shared Chromium daemon: whenever it is up, the agent
                 # gets the full browser tool set (preview QA plus internet
                 # browsing, search, and Gmail) on this same browser.
@@ -1094,6 +1142,7 @@ class AgentManager:
             agent_id,
             responses,
             restore_workspace=False,
+            email=email,
         ) as session:
             try:
                 checkpoint, files = await self._checkpoint_workspace(
@@ -1576,6 +1625,7 @@ class AgentManager:
                 agent_id,
                 responses,
                 restore_workspace=False,
+                email=email,
             ) as session:
                 files, checkpoint = await self._checkpoint_workspace_safe(
                     session,
@@ -1792,7 +1842,9 @@ class AgentManager:
             responses = self._load_responses(project)
             if not self._github_connection(responses):
                 raise AgentWorkflowError("Connect a GitHub repository first")
-            async with self._mcp_session(agent_id, responses) as session:
+            async with self._mcp_session(
+                agent_id, responses, email=email
+            ) as session:
                 result = await session.call_tool(
                     "github_pull",
                     arguments={"strategy": "replace"},
@@ -1848,7 +1900,9 @@ class AgentManager:
             message = (commit_message or "").strip()
             if not message:
                 raise AgentWorkflowError("A commit message is required to push")
-            async with self._mcp_session(agent_id, responses) as session:
+            async with self._mcp_session(
+                agent_id, responses, email=email
+            ) as session:
                 result = await session.call_tool(
                     "github_push",
                     arguments={"commit_message": message},
@@ -1898,7 +1952,9 @@ class AgentManager:
         project = self._get_project(agent_id, email)
         todos = self._load_todos(project)
         responses = self._load_responses(project)
-        async with self._mcp_session(agent_id, responses) as session:
+        async with self._mcp_session(
+            agent_id, responses, email=email
+        ) as session:
             files, checkpoint = await self._checkpoint_workspace_safe(
                 session,
                 agent_id,
@@ -2049,7 +2105,9 @@ class AgentManager:
                 todos = self._load_todos(project)
                 responses = self._load_responses(project)
 
-            async with self._mcp_session(agent_id, responses) as session:
+            async with self._mcp_session(
+                agent_id, responses, email=email
+            ) as session:
                 workspace_files = await self._list_workspace(session)
                 preview = await self._detect_preview_command(
                     session,
@@ -2319,6 +2377,7 @@ class AgentManager:
             # The daemon lives on the backend host, so it reaches the
             # preview through its loopback URL, not the public proxy path.
             browser_preview_url=preview.get("local_url") or preview["url"],
+            email=email,
         ) as session:
             tools_response = await session.list_tools()
             agent_tools = [
@@ -2485,6 +2544,7 @@ class AgentManager:
                 agent_id,
                 responses,
                 browser_preview_url=preview.get("local_url") or preview["url"],
+                email=email,
             ) as session:
                 tools_response = await session.list_tools()
                 # The browser agent observes only: every other MCP tool
@@ -2971,7 +3031,9 @@ class AgentManager:
                 })
                 self._save_state(agent_id, email, todos, responses)
 
-                async with self._mcp_session(agent_id, responses) as session:
+                async with self._mcp_session(
+                    agent_id, responses, email=email
+                ) as session:
                     await emit({
                         "type": "status",
                         "text": "Inspecting the saved workspace...",
@@ -3269,7 +3331,9 @@ class AgentManager:
                 "type": "status",
                 "text": "Restoring the saved agent workspace...",
             })
-            async with self._mcp_session(agent_id, responses) as session:
+            async with self._mcp_session(
+                agent_id, responses, email=email
+            ) as session:
                 workspace_files = await self._list_workspace(session)
 
                 async def report_context(token_estimate, trimmed):
@@ -3813,7 +3877,9 @@ class AgentManager:
         await emit_event({"type": "task_status", "task": task})
         await emit_event({"type": "status", "text": f"Running task: {task['title']}"})
 
-        async with self._mcp_session(agent_id, responses) as session:
+        async with self._mcp_session(
+            agent_id, responses, email=email
+        ) as session:
             tools = await session.list_tools()
             agent_tools = [
                 tool for tool in tools.tools

@@ -14,6 +14,7 @@ from taut_mcp.server.tools.browser import (
 )
 from taut_mcp.server.tools.files import register_file_tools
 from taut_mcp.server.tools.github import register_github_tools
+from taut_mcp.server.tools.google import register_google_tools
 from taut_mcp.server.tools.web import register_web_tools
 
 
@@ -130,6 +131,15 @@ async def lifespan(server: FastMCP):
         else:
 
             log("[TAUT MCP] Web tools are disabled")
+
+        # 6b. Register Google tools (Gmail / Tasks / Calendar)
+
+        google_connection = register_google_tools(server)
+
+        if google_connection is None:
+            log("[TAUT MCP] Google tools are disabled (no connected Google account)")
+        else:
+            log("[TAUT MCP] Google tools registered")
 
         # 7. Register browser tools (Chromium daemon)
 
