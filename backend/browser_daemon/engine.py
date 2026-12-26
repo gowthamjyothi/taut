@@ -250,7 +250,24 @@ class BrowserEngine:
         _log(f"engine failed to start: {exc}")
 
     async def _launch(self):
-        args = ["--disable-dev-shm-usage", "--disable-gpu"]
+        # Lean-headless set: none of these change what pages render, they
+        # only drop background work Chromium would otherwise keep doing
+        # (component update pings, service-worker networking, sync, the
+        # first-run flow, audio threads). The renderer cap matters most
+        # on a memory-capped host (Render's 512MB starter): page memory
+        # lives in renderer processes, and a shared tab strip does not
+        # need one process per site instance.
+        args = [
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-component-update",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--mute-audio",
+            "--no-first-run",
+            "--renderer-process-limit=4",
+        ]
         if os.name == "posix":
             args.append("--no-sandbox")
         self._context = await self._playwright.chromium.launch_persistent_context(

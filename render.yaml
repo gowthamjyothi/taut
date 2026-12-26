@@ -36,3 +36,9 @@ services:
         sync: false
       - key: TAUT_BROWSER_PROFILE_DIR
         sync: false
+      # After this many idle seconds (no open live view, no browser
+      # calls) the shared Chromium is torn down so the instance's
+      # memory is freed; the next browser request boots it again.
+      # Set 0 in the dashboard to keep the browser up permanently.
+      - key: TAUT_BROWSER_IDLE_SHUTDOWN_SECONDS
+        sync: false

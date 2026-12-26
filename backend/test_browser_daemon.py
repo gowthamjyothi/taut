@@ -15,7 +15,6 @@ The real Chromium launch is covered by the live smoke test
 
 import asyncio
 import base64
-import contextlib
 import io
 import json
 import os
@@ -840,30 +839,224 @@ class BrowserServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await service.stop()
 
-    async def test_app_startup_handler_does_not_await_the_browser(self):
-        """Regression: the startup handler awaited browser_service.start()
-        directly, so a slow Chromium launch delayed uvicorn's port
-        binding. It must schedule the start in the background instead."""
+    async def test_app_boots_the_daemon_lazily_not_at_startup(self):
+        """Render's 512MB starter ran out of memory when Chromium booted
+        with the app and then idled forever. The daemon must start on
+        FIRST USE (the routes and the manager call ensure_started),
+        never as a startup handler."""
         from app import server as server_module
 
-        async def slow_start():
-            await asyncio.sleep(30)
-            return True
+        # The boot-time starter (and its task set) is gone entirely.
+        self.assertFalse(
+            hasattr(server_module, "start_chromium_browser_daemon")
+        )
+        self.assertFalse(hasattr(server_module, "_BROWSER_STARTUP_TASKS"))
+        # Every remaining startup hook stays unrelated to the browser.
+        for handler in server_module.app.router.on_startup:
+            name = getattr(handler, "__name__", "")
+            self.assertNotIn("browser", name.lower())
 
-        try:
-            with patch.object(
-                server_module.browser_service, "start", side_effect=slow_start
-            ):
-                await asyncio.wait_for(
-                    server_module.start_chromium_browser_daemon(), timeout=2
-                )
-            # The handler returned while the start task is still running.
-            self.assertTrue(server_module._BROWSER_STARTUP_TASKS)
-        finally:
-            for task in list(server_module._BROWSER_STARTUP_TASKS):
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+    async def test_idle_daemon_is_reaped_to_free_memory(self):
+        """After the idle window with no live view and no calls, the
+        reaper tears the daemon down; the teardown must complete and
+        the failure-free shutdown path must have been taken."""
+        from agents import browser_service as browser_service_module
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        fake_client = _FakeHealthClient()
+
+        with (
+            patch.object(
+                browser_service_module, "REAPER_POLL_SECONDS", 0.05
+            ),
+            patch.object(
+                BrowserService,
+                "_idle_shutdown_seconds",
+                return_value=0.15,
+            ),
+            patch.object(
+                service, "_stop_process", new=AsyncMock()
+            ) as stop_process,
+        ):
+            service._client = fake_client
+            service._ensure_reaper()
+            await asyncio.sleep(0.5)
+
+        stop_process.assert_awaited_once()
+        self.assertTrue(fake_client.aclosed)
+        self.assertIsNone(service._reaper)
+
+    async def test_an_open_live_view_blocks_the_idle_reap(self):
+        """A watched browser is in use: while a live-view stream is
+        open the reaper must not stop the daemon, and once the viewer
+        disconnects the idle shutdown resumes."""
+        from agents import browser_service as browser_service_module
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = _FakeHealthClient()
+
+        with (
+            patch.object(
+                browser_service_module, "REAPER_POLL_SECONDS", 0.05
+            ),
+            patch.object(
+                BrowserService,
+                "_idle_shutdown_seconds",
+                return_value=0.15,
+            ),
+            patch.object(
+                service, "_stop_process", new=AsyncMock()
+            ) as stop_process,
+        ):
+            service._stream_count = 1  # a live view is connected
+            service._ensure_reaper()
+            await asyncio.sleep(0.5)
+            stop_process.assert_not_awaited()  # still watching
+
+            service._stream_count = 0  # the viewer closed the tab
+            await asyncio.sleep(0.5)
+            stop_process.assert_awaited_once()
+
+    async def test_recent_activity_resets_the_idle_clock(self):
+        """Calls and control traffic keep the daemon alive even without
+        an open live view; only real silence reaps it."""
+        from agents import browser_service as browser_service_module
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = _FakeHealthClient()
+
+        with (
+            patch.object(
+                browser_service_module, "REAPER_POLL_SECONDS", 0.05
+            ),
+            patch.object(
+                BrowserService,
+                "_idle_shutdown_seconds",
+                return_value=0.2,
+            ),
+            patch.object(
+                service, "_stop_process", new=AsyncMock()
+            ) as stop_process,
+        ):
+            service._ensure_reaper()
+            # Half a second of continuous activity — well past the
+            # idle window, but every call re-stamps the clock.
+            for _ in range(8):
+                await asyncio.sleep(0.05)
+                service._touch()
+            stop_process.assert_not_awaited()
+            # Silence: now it reaps.
+            await asyncio.sleep(0.5)
+            stop_process.assert_awaited_once()
+
+    async def test_idle_shutdown_can_be_disabled(self):
+        """TAUT_BROWSER_IDLE_SHUTDOWN_SECONDS=0 keeps the daemon up for
+        hosts with memory to spare."""
+        from agents import browser_service as browser_service_module
+        from agents.browser_service import BrowserService
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = _FakeHealthClient()
+
+        with (
+            patch.object(
+                browser_service_module, "REAPER_POLL_SECONDS", 0.05
+            ),
+            patch.object(
+                BrowserService, "_idle_shutdown_seconds", return_value=0
+            ),
+            patch.object(
+                service, "_stop_process", new=AsyncMock()
+            ) as stop_process,
+        ):
+            service._ensure_reaper()
+            await asyncio.sleep(0.2)
+            stop_process.assert_not_awaited()
+            self.assertTrue(service.is_running)
+
+    async def test_live_view_generator_counts_as_in_use(self):
+        """stream_events must register the open stream (so the reaper
+        cannot kill a watched browser) and unregister it when the
+        viewer disconnects — including on errors."""
+        from agents.browser_service import BrowserService
+
+        class _FakeScreencastResponse:
+            status_code = 200
+
+            def __init__(self, lines):
+                self._lines = lines
+
+            async def aiter_lines(self):
+                for line in self._lines:
+                    yield line
+                await asyncio.sleep(30)  # stay open like a live stream
+
+        class _FakeStreamClient:
+            def __init__(self, lines):
+                self._lines = lines
+
+            def stream(self, _method, _url, timeout=None):
+                response = _FakeScreencastResponse(self._lines)
+
+                class _Context:
+                    async def __aenter__(self_inner):
+                        return response
+
+                    async def __aexit__(self_inner, *_args):
+                        return False
+
+                return _Context()
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = _FakeStreamClient([
+            'data: {"type": "tabs", "tabs": []}',
+            "",
+        ])
+        self.assertEqual(service._stream_count, 0)
+
+        generator = service.stream_events()
+        first = await generator.__anext__()
+        self.assertEqual(first, {"type": "tabs", "tabs": []})
+        self.assertEqual(service._stream_count, 1)  # the view is open
+
+        await generator.aclose()  # the viewer disconnected
+        self.assertEqual(service._stream_count, 0)
+
+    async def test_stream_registration_survives_connection_failures(self):
+        """A stream that dies with a connection error must still
+        unregister itself, or one reconnect loop would pin the daemon
+        forever."""
+        from agents.browser_service import (
+            BrowserService,
+            BrowserServiceError,
+        )
+
+        service = BrowserService()
+        service._process = _AliveDaemonProcess()
+        service._ready.set()
+        service._client = httpx.AsyncClient(
+            base_url="http://127.0.0.1:9",
+            timeout=httpx.Timeout(2.0, connect=1.0),
+        )
+        generator = service.stream_events()
+        with self.assertRaises(BrowserServiceError):
+            async for _event in generator:
+                pass
+        self.assertEqual(service._stream_count, 0)
+        await service.stop()
 
 
 class ChromiumAutoInstallTests(unittest.IsolatedAsyncioTestCase):

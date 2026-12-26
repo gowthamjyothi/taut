@@ -686,36 +686,16 @@ async def sweep_stale_local_workspaces():
     agent_manager.sweep_local_workspaces()
 
 
-_BROWSER_STARTUP_TASKS: set = set()
-
-
-@app.on_event("startup")
-async def start_chromium_browser_daemon():
-    """Start the shared headless Chromium browser in the background.
-
-    Uvicorn only opens $PORT after every startup handler finishes, so
-    the daemon must never be awaited here: on a host where Chromium is
-    slow to launch (or cannot launch at all), waiting would delay the
-    port binding that Render's health check depends on. The background
-    task is fail-soft — when Chromium cannot start, TAUT keeps serving
-    and browser features simply report as unavailable.
-    """
-
-    async def _start_browser():
-        started = await browser_service.start()
-        if not started:
-            detail = browser_service.last_start_error
-            print(
-                "[TAUT] Chromium browser daemon could not start; "
-                "browser features are disabled"
-                + (f": {detail[-800:]}" if detail else ""),
-                file=sys.stderr,
-                flush=True,
-            )
-
-    task = asyncio.create_task(_start_browser())
-    _BROWSER_STARTUP_TASKS.add(task)
-    task.add_done_callback(_BROWSER_STARTUP_TASKS.discard)
+# --- Shared Chromium browser daemon ---------------------------------------
+# LAZY START (memory): the daemon boots on the first browser request —
+# the browser routes and the manager call ensure_started() — never with
+# the app. Render's 512MB starter ran out of memory when Chromium (whose
+# RSS rivals the whole Python service combined) booted at startup and
+# then idled forever; now the browser only holds that memory while it is
+# actually used, and agents/browser_service.BrowserService reaps it after
+# TAUT_BROWSER_IDLE_SHUTDOWN_SECONDS of idle time (no open live view, no
+# calls). The live view's status pill shows "Connecting…" for the few
+# seconds a cold browser takes to boot.
 
 
 @app.on_event("shutdown")
