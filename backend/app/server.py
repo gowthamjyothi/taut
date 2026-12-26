@@ -69,6 +69,7 @@ load_dotenv()
 CLIENT_ID = os.getenv("github_client")
 CLIENT_SECRET = os.getenv("github_secret")
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+ROOT_DIR = Path(__file__).resolve().parents[2]
 class CreateCHAT(BaseModel):
     id : str
 class ChatRequest(BaseModel):
@@ -3525,3 +3526,20 @@ async def push_agent_github(agent_id: str, req: AgentGithubPushRequest, request:
         )
     except AgentWorkflowError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+
+@app.get("/privacy", response_class=FileResponse)
+async def privacy_policy():
+    path = ROOT_DIR / "privacy-policy.md"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Privacy policy not found")
+    return FileResponse(path, media_type="text/markdown; charset=utf-8")
+
+
+@app.get("/terms", response_class=FileResponse)
+async def terms_of_service():
+    path = ROOT_DIR / "terms-of-service.md"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Terms of service not found")
+    return FileResponse(path, media_type="text/markdown; charset=utf-8")
