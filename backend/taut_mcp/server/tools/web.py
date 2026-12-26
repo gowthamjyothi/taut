@@ -4,7 +4,7 @@ import ipaddress
 import os
 import re
 from html import unescape
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -183,6 +183,150 @@ async def read_webpage(url: str, max_chars: int = 8000) -> dict[str, object]:
         "truncated": truncated,
         "content": text[:char_limit],
     }
+
+
+# --- Topic image search (the chat tab's image side worker) --------------
+# A separate image-first web search: real images about a topic, plus the
+# pages they came from. Tavily answers when a key is configured (its
+# search returns images with descriptions); otherwise Wikipedia's public
+# API does — no key needed, and every image carries its article page.
+
+WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
+WIKIPEDIA_PAGE_URL = "https://en.wikipedia.org/wiki/"
+MAX_IMAGE_ALT_CHARS = 160
+
+
+def _image_entry(url, alt, source_url, source_name):
+    """One validated image entry, or None when any URL is not a public
+    http(s) address (blocks javascript:/private-network images)."""
+    url = str(url or "").strip()
+    source_url = str(source_url or "").strip()
+    if not _is_safe_public_url(url) or not _is_safe_public_url(source_url):
+        return None
+    return {
+        "url": url,
+        "alt": str(alt or "").strip()[:MAX_IMAGE_ALT_CHARS],
+        "source_url": source_url,
+        "source_name": str(source_name or "").strip()[:120],
+    }
+
+
+async def _topic_images_tavily(query: str, max_results: int, api_key: str):
+    """Tavily image search: the payload's images are the picture results
+    and its results are the reference pages for the topic."""
+    async with httpx.AsyncClient(timeout=_http_timeout) as client:
+        response = await client.post(
+            TAVILY_SEARCH_URL,
+            json={
+                "api_key": api_key,
+                "query": query,
+                "search_depth": "basic",
+                "include_image_descriptions": True,
+                "max_results": max_results,
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+
+    images = []
+    for item in payload.get("images") or []:
+        if isinstance(item, dict):
+            url, alt = item.get("url"), item.get("description")
+        else:
+            url, alt = str(item), ""
+        host = urlparse(str(url or "")).hostname or ""
+        entry = _image_entry(url, alt or query, url, host)
+        if entry:
+            images.append(entry)
+        if len(images) == max_results:
+            break
+
+    sites = []
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        if not _is_safe_public_url(url):
+            continue
+        sites.append({"title": str(item.get("title") or "")[:200], "url": url})
+    return images, sites
+
+
+async def _topic_images_wikipedia(query: str, max_results: int):
+    """Wikipedia image search: one generator call returns the top pages
+    with their lead image and a one-sentence extract, so every image
+    carries the article it illustrates."""
+    # A couple of extra pages beyond the image budget: some articles
+    # have no lead thumbnail, and those pages should not consume the
+    # panel's image slots.
+    params = {
+        "action": "query",
+        "generator": "search",
+        "gsrsearch": query,
+        "gsrlimit": str(min(max_results + 2, MAX_RESULTS_LIMIT)),
+        "prop": "pageimages|extracts",
+        "exintro": "1",
+        "explaintext": "1",
+        "exsentences": "1",
+        "piprop": "thumbnail",
+        "pithumbsize": "640",
+        "format": "json",
+    }
+    async with httpx.AsyncClient(
+        timeout=_http_timeout, headers={"User-Agent": _USER_AGENT}
+    ) as client:
+        response = await client.get(WIKIPEDIA_API_URL, params=params)
+        response.raise_for_status()
+        payload = response.json()
+
+    pages = (payload.get("query") or {}).get("pages") or {}
+    images, sites = [], []
+    for page in pages.values():
+        if not isinstance(page, dict):
+            continue
+        title = str(page.get("title") or "").strip()
+        if not title:
+            continue
+        article_url = WIKIPEDIA_PAGE_URL + quote(
+            title.replace(" ", "_"), safe="!()'*.-_~"
+        )
+        sites.append({"title": title, "url": article_url})
+        thumbnail = ((page.get("thumbnail") or {}).get("source")) or ""
+        extract = str(page.get("extract") or "").strip()
+        entry = _image_entry(
+            thumbnail, extract or title, article_url, f"Wikipedia · {title}"
+        )
+        if entry:
+            images.append(entry)
+    return images, sites
+
+
+async def search_topic_images(query: str, max_results: int = 3) -> dict[str, object]:
+    """Image-first web search for a topic, for the chat's image panel.
+
+    Returns {"provider", "images", "sites"} where each image is
+    {url, alt, source_url, source_name} and each site {title, url}.
+    Tavily answers when a key is configured; Wikipedia is the keyless
+    fallback (and the fallback when Tavily finds nothing).
+    """
+    cleaned_query = (query or "").strip()
+    if not cleaned_query:
+        raise ValueError("query must not be empty")
+    limit = min(max(int(max_results), 1), MAX_RESULTS_LIMIT)
+
+    tavily_key = (os.getenv("TAVILY_API_KEY") or "").strip()
+    if tavily_key:
+        try:
+            images, sites = await _topic_images_tavily(
+                cleaned_query, limit, tavily_key
+            )
+            if images:
+                return {"provider": "tavily", "images": images, "sites": sites}
+        except Exception:
+            pass  # fall through to the keyless provider
+
+    images, sites = await _topic_images_wikipedia(cleaned_query, limit)
+    return {"provider": "wikipedia", "images": images, "sites": sites}
 
 
 def register_web_tools(mcp: FastMCP) -> None:

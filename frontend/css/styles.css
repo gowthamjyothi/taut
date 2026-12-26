@@ -570,6 +570,172 @@ main {
     color: #eceef1;
 }
 
+/* Topic images: the side worker's panel under the user's message. While
+   the reply streams, a separate request planned image searches for the
+   topic and collected real web images; they show here as thumbnails that
+   open the page each one came from, with a dropdown that lists exactly
+   what was searched (the queries, the engine, and the reference sites). */
+.topic-images {
+    align-self: flex-start;
+    max-width: 80%;
+    background: #24272c;
+    border: 1px solid #33373f;
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+.topic-images-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.topic-images-label {
+    font-size: 12px;
+    font-weight: bold;
+    color: #9aa1ac;
+    letter-spacing: 0.02em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.topic-images-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid #3d424b;
+    color: #c7cbd1;
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.topic-images-toggle:hover,
+.topic-images-toggle.open {
+    background: #2d323a;
+    border-color: #4a5160;
+}
+
+.topic-images-caret {
+    display: inline-block;
+    font-size: 9px;
+    transition: transform 0.15s;
+}
+
+.topic-images-toggle.open .topic-images-caret {
+    transform: rotate(180deg);
+}
+
+.topic-images-row {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+}
+
+.topic-image-card {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-decoration: none;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.topic-image {
+    display: block;
+    width: 150px;
+    height: 92px;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid #33373f;
+    background: #1b1d21;
+    transition: border-color 0.15s;
+}
+
+.topic-image-card:hover .topic-image {
+    border-color: #4a5160;
+}
+
+.topic-image-source {
+    font-size: 10px;
+    color: #8b93a0;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.topic-images-searches {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    border-top: 1px solid #33373f;
+    margin-top: 10px;
+    padding-top: 9px;
+}
+
+/* The dropdown's open/closed state rides on the hidden attribute, which
+   this display:flex would otherwise beat. */
+.topic-images-searches[hidden] {
+    display: none;
+}
+
+.topic-search-chip {
+    background: #1d2025;
+    border: 1px solid #3d424b;
+    color: #c7cbd1;
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 12px;
+}
+
+.topic-search-engine {
+    color: #8b93a0;
+    font-size: 11px;
+    font-style: italic;
+}
+
+.topic-images-sites {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.topic-images-sites-label {
+    font-size: 11px;
+    color: #8b93a0;
+}
+
+.topic-images-sites a {
+    color: #4da6ff;
+    font-size: 11px;
+    text-decoration: none;
+    padding: 3px 8px;
+    border: 1px solid #33373f;
+    border-radius: 10px;
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.topic-images-sites a:hover {
+    border-color: #4da6ff;
+}
+
 /* Markdown-rendered assistant replies. The bubble carries pre-wrap for
    plain text; markdown output manages its own line breaks. */
 .markdown-body {
@@ -1959,6 +2125,25 @@ main {
         max-width: 94%;
         padding: 9px 11px;
         font-size: 14px;
+    }
+
+    /* The topic image panel fills the phone's width: smaller
+       thumbnails, and the head wraps its label and dropdown. */
+    .topic-images {
+        max-width: 94%;
+    }
+
+    .topic-images-head {
+        flex-wrap: wrap;
+    }
+
+    .topic-image {
+        width: 118px;
+        height: 76px;
+    }
+
+    .topic-image-source {
+        max-width: 118px;
     }
 
     /* Markdown content on phones: tables and code scroll inside their

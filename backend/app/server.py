@@ -114,6 +114,12 @@ class RecommendRequest(BaseModel):
     prompt: str = ""
     response: str = ""
 
+class TopicImagesRequest(BaseModel):
+    """The user's message (plus the assistant's reply, when it is already
+    streaming) that /api/chat/images turns into the topic's image panel."""
+    prompt: str
+    response: str = ""
+
 logger = logging.getLogger(__name__)
 
 # Background agent runs that persist beyond a single SSE / HTTP connection.
@@ -2732,6 +2738,170 @@ async def recommend_follow_ups(req: RecommendRequest, request: Request):
     if not picks:
         raise HTTPException(status_code=502, detail="Could not generate follow-ups")
     return {"recommendations": picks}
+
+
+# --- Topic images (the chat tab's image side worker) ----------------------
+# While the main /chat stream writes its reply, the frontend fires this
+# SEPARATE endpoint in parallel: its own small LLM request decides
+# whether pictures would help explain the topic (a framework, a recipe,
+# a place, the news — not code fixes or greetings) and which image
+# searches to run, then real web images plus their reference pages are
+# collected and rendered beside the reply. The main chat stream never
+# waits on any of it.
+
+TOPIC_IMAGE_SYSTEM_PROMPT = (
+    "You decide whether pictures would help explain a chat message. Read "
+    "the user's message (and the assistant's reply when one is given). "
+    "Pictures help when the topic is something visible — a framework or "
+    "tool to explain, a recipe, a place, a person, an animal, a science "
+    "or medical concept, or current news. Pictures do not help for code "
+    "fixes, writing or translation tasks, greetings, math without "
+    "geometry, opinions, or purely abstract requests. Reply with ONLY a "
+    'JSON object like {"needs_images": true, "topic": "FastAPI", '
+    '"queries": ["fastapi architecture diagram", "fastapi logo"]} — the '
+    "queries are short English image-search phrases of two to six words, "
+    'at most two, with no quotes inside them. When pictures would not '
+    'help, reply with ONLY {"needs_images": false, "topic": "", '
+    '"queries": []}.'
+)
+
+MAX_TOPIC_IMAGE_QUERIES = 2
+MAX_TOPIC_IMAGES = 6
+MAX_TOPIC_SITES = 4
+
+
+def _parse_topic_image_plan(raw: str) -> dict | None:
+    """Pull {needs_images, topic, queries} out of an LLM reply.
+
+    The model is told to answer with one bare JSON object, but free-form
+    models wrap it in prose or code fences, so the parser looks for the
+    outermost braces first and then enforces the plan's shape itself:
+    queries are capped at two, each trimmed to eight words, and
+    case-insensitive duplicates drop out. Returns None when no usable
+    plan can be recovered; needs_images also comes back False when the
+    model said no pictures but the queries are unusable.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+    text = re.sub(r"\s*```$", "", text).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        parsed = json.loads(text[start:end + 1])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    queries: list[str] = []
+    seen: set[str] = set()
+    for candidate in parsed.get("queries") or []:
+        words = str(candidate or "").strip().split()
+        if not words:
+            continue
+        query = " ".join(words[:8])[:80]
+        key = query.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        queries.append(query)
+        if len(queries) == MAX_TOPIC_IMAGE_QUERIES:
+            break
+    needs = bool(parsed.get("needs_images")) and bool(queries)
+    return {
+        "needs_images": needs,
+        "topic": str(parsed.get("topic") or "").strip()[:80],
+        "queries": queries,
+    }
+
+
+@app.post("/api/chat/images")
+async def chat_topic_images(req: TopicImagesRequest, request: Request):
+    """The chat tab's image side worker.
+
+    A separate endpoint with its own small LLM request (so the main chat
+    stream never waits on it): plan the image searches for the topic,
+    then collect real web images — each with the page it came from —
+    plus reference sites, for the panel rendered beside the reply.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+
+    context = req.prompt.strip()[:2000]
+    if req.response.strip():
+        context += "\n\nAssistant reply:\n" + req.response.strip()[:4000]
+
+    client, _manager = _user_llm_lane(email)
+    try:
+        completion = await client.create_completion(
+            model=client.model,
+            messages=[
+                {"role": "system", "content": TOPIC_IMAGE_SYSTEM_PROMPT},
+                {"role": "user", "content": context},
+            ],
+            reasoning_effort="low",
+        )
+        raw = completion.choices[0].message.content
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Could not plan the image search",
+        ) from exc
+
+    plan = _parse_topic_image_plan(raw)
+    if not plan or not plan["needs_images"]:
+        # Nothing worth a picture here (or the model was unusable): an
+        # empty panel, not an error — the reply itself is unaffected.
+        return {
+            "topic": "",
+            "queries": [],
+            "provider": "",
+            "images": [],
+            "sites": [],
+        }
+
+    from taut_mcp.server.tools.web import search_topic_images
+
+    images, sites = [], []
+    providers: list[str] = []
+    seen_images: set[str] = set()
+    seen_sites: set[str] = set()
+    for query in plan["queries"]:
+        try:
+            result = await search_topic_images(query)
+        except Exception:
+            continue  # one failed search must not sink the panel
+        provider = str(result.get("provider") or "").strip()
+        if provider and provider not in providers:
+            providers.append(provider)
+        for image in result.get("images") or []:
+            key = str(image.get("url") or "")
+            if not key or key in seen_images:
+                continue
+            seen_images.add(key)
+            images.append(image)
+            if len(images) == MAX_TOPIC_IMAGES:
+                break
+        for site in result.get("sites") or []:
+            key = str(site.get("url") or "")
+            if not key or key in seen_sites:
+                continue
+            seen_sites.add(key)
+            sites.append(site)
+        if len(images) >= MAX_TOPIC_IMAGES:
+            break
+    return {
+        "topic": plan["topic"],
+        "queries": plan["queries"],
+        "provider": " + ".join(providers),
+        "images": images,
+        "sites": sites[:MAX_TOPIC_SITES],
+    }
 
 
 @app.post("/api/create_agent/{agent_id}")

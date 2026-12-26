@@ -3825,6 +3825,10 @@
             assistantMessage.className = "chat-message assistant-message";
             chatBox.append(userMessage, assistantMessage);
             assistantMessage.scrollIntoView({block: "end"});
+            // Side worker: while the reply streams, a separate parallel
+            // request plans and loads topic images (never blocks the
+            // reply — a failure there simply renders nothing).
+            loadTopicImages({prompt: user_prompts, anchor: userMessage}).catch(() => {});
             const active_link = document.querySelector(".previous-chats a.active");
             let streamed = "";
             try {
@@ -3952,6 +3956,159 @@
                 row.scrollIntoView({block: "end", behavior: "smooth"});
             } catch (error) {
                 // Recommendations are optional; a failure renders nothing.
+            }
+        }
+
+        // --- Topic images (the side worker's panel) ---
+        // Alongside each reply, a second parallel request went to
+        // /api/chat/images: its own small LLM call decided whether
+        // pictures help the topic and what to search, then the web's
+        // images were collected. The panel renders right under the
+        // user's message — thumbnails that open their source page, and
+        // a dropdown that shows exactly what was searched.
+
+        // Private hosts never render as links or images (the backend
+        // already drops them; this is the client-side backstop).
+        const PRIVATE_HOST_PATTERN =
+            /^(localhost|0\.0\.0\.0|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.)/i;
+
+        function safeTopicUrl(url)
+        {
+            if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
+                return null;
+            }
+            let host = "";
+            try {
+                host = new URL(url).hostname;
+            } catch (error) {
+                return null;
+            }
+            if (PRIVATE_HOST_PATTERN.test(host) || /\.local$/i.test(host)) {
+                return null;
+            }
+            return url;
+        }
+
+        function buildTopicImageCard(item)
+        {
+            const card = document.createElement("a");
+            card.className = "topic-image-card";
+            const source = safeTopicUrl(item.source_url);
+            if (source) {
+                card.href = source;
+                card.target = "_blank";
+                card.rel = "noopener noreferrer";
+            }
+            const img = document.createElement("img");
+            img.className = "topic-image";
+            img.alt = item.alt || "";
+            img.loading = "lazy";
+            img.referrerPolicy = "no-referrer";
+            img.onerror = () => card.remove();
+            img.src = item.url;
+            const label = document.createElement("span");
+            label.className = "topic-image-source";
+            label.textContent = item.source_name || "";
+            label.title = label.textContent;
+            card.append(img, label);
+            return card;
+        }
+
+        function buildTopicImagesPanel(data, images)
+        {
+            const panel = document.createElement("div");
+            panel.className = "topic-images";
+
+            const head = document.createElement("div");
+            head.className = "topic-images-head";
+            const label = document.createElement("span");
+            label.className = "topic-images-label";
+            label.textContent = data.topic
+                ? `Images · ${data.topic}`
+                : "Images for this topic";
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "topic-images-toggle";
+            toggle.setAttribute("aria-expanded", "false");
+            const toggleLabel = document.createElement("span");
+            toggleLabel.textContent = "What was searched";
+            const caret = document.createElement("span");
+            caret.className = "topic-images-caret";
+            caret.textContent = "\u25BE";
+            toggle.append(toggleLabel, caret);
+            head.append(label, toggle);
+
+            const row = document.createElement("div");
+            row.className = "topic-images-row";
+            images.forEach(item => row.append(buildTopicImageCard(item)));
+
+            // The dropdown: the searches that ran (query + engine) and
+            // the reference sites behind the images.
+            const searches = document.createElement("div");
+            searches.className = "topic-images-searches";
+            searches.hidden = true;
+            (data.queries || []).forEach(query => {
+                const chip = document.createElement("span");
+                chip.className = "topic-search-chip";
+                chip.textContent = query;
+                searches.append(chip);
+            });
+            if (data.provider) {
+                const engine = document.createElement("span");
+                engine.className = "topic-search-engine";
+                engine.textContent = `via ${data.provider}`;
+                searches.append(engine);
+            }
+            const sites = (data.sites || []).filter(site => safeTopicUrl(site && site.url));
+            if (sites.length) {
+                const sources = document.createElement("div");
+                sources.className = "topic-images-sites";
+                const sourcesLabel = document.createElement("span");
+                sourcesLabel.className = "topic-images-sites-label";
+                sourcesLabel.textContent = "Reference sites";
+                sources.append(sourcesLabel);
+                sites.forEach(site => {
+                    const link = document.createElement("a");
+                    link.href = safeTopicUrl(site.url);
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = site.title || safeTopicUrl(site.url);
+                    link.title = safeTopicUrl(site.url);
+                    sources.append(link);
+                });
+                searches.append(sources);
+            }
+            if (!searches.childNodes.length) {
+                toggle.hidden = true;
+            }
+            toggle.onclick = () => {
+                const opening = searches.hidden;
+                searches.hidden = !opening;
+                toggle.setAttribute("aria-expanded", String(opening));
+                toggle.classList.toggle("open", opening);
+            };
+
+            panel.append(head, row, searches);
+            return panel;
+        }
+
+        async function loadTopicImages({prompt, anchor})
+        {
+            try {
+                const result = await fetch("/api/chat/images", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({prompt})
+                });
+                if (!result.ok) return;
+                const data = await result.json();
+                const images = (data.images || []).filter(
+                    item => item && safeTopicUrl(item.url)
+                );
+                if (!images.length || !anchor || !anchor.isConnected) return;
+                anchor.after(buildTopicImagesPanel(data, images));
+            } catch (error) {
+                // The image panel is optional; a failure renders nothing.
             }
         }
 
