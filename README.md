@@ -362,6 +362,29 @@ access token is refreshed on demand), never exposes it to the browser, and
 scopes every tool call to the signed-in user's own account. Without the
 env vars or the table, the Google login and tools simply stay hidden.
 
+**A Google login is required to use them.** The session records how the
+user signed in (`provider`: `google`, `github`, or `github_app`), and the
+Gmail / Tasks / Calendar tools — in the chat, in the agent plugin, and in
+the agent's MCP runs — only unlock for a Google login: a GitHub login
+never reaches the stored connection, even when its email matches a
+connected Google account, and enabling the Google plugin in the picker
+first demands "Connect Google: log in with Google". The GitHub login
+itself only accepts the account's primary **verified** email (an
+unverified secondary email proves nothing about ownership). Scheduled
+agent runs, which act without a live session, still use the stored
+per-account consent that the Google login created.
+
+## Chat topic images
+
+Beside a visible-topic reply (a framework, a place, a concept), a
+parallel side worker plans a couple of image searches and renders a
+panel of real web pictures under the message. The panel is also saved
+into the chat's history (a `role: "image"` entry right after the user
+message): a reload renders the saved pictures again instead of losing
+them, and a later panel for the same message inserts its new pictures
+after the saved ones (`python scripts/check_topic_images_front.py`
+statically verifies the frontend wiring).
+
 ## Render deployment and preview safety
 
 `render.yaml` configures the TAUT web service. Previews run on the

@@ -32,6 +32,7 @@ from agents.context import (
     truncate_text,
 )
 from agents.browser_service import browser_service
+from agents.login_context import google_connection_allowed
 from agents.planner import AgentPlanner, AgentPlanningError
 from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
@@ -795,6 +796,13 @@ class AgentManager:
         the Google tools for this run.
         """
         if not email or "google" not in self._agent_plugins(responses):
+            return {}
+        if not google_connection_allowed():
+            # The stored connection belongs to Google logins only: a
+            # GitHub (or GitHub App) login must never reach the Gmail
+            # account, even when its email matches a connected row.
+            # Runs with no request context (a scheduled background run)
+            # keep the stored per-account consent.
             return {}
         client_id = (os.getenv("google_client_id") or "").strip()
         client_secret = (os.getenv("google_client_secret") or "").strip()

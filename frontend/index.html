@@ -3827,8 +3827,12 @@
             assistantMessage.scrollIntoView({block: "end"});
             // Side worker: while the reply streams, a separate parallel
             // request plans and loads topic images (never blocks the
-            // reply — a failure there simply renders nothing).
-            loadTopicImages({prompt: user_prompts, anchor: userMessage}).catch(() => {});
+            // reply — a failure there simply renders nothing). Once the
+            // stream completed, the panel is also saved into the chat's
+            // history, so a reload renders it again.
+            const imagesPromise = loadTopicImages(
+                {prompt: user_prompts, anchor: userMessage}
+            ).catch(() => null);
             const active_link = document.querySelector(".previous-chats a.active");
             let streamed = "";
             try {
@@ -3882,6 +3886,12 @@
                         throw new Error(event.message || "Chat response failed");
                     }
                 });
+                // The reply is stored server-side now (the stream saves
+                // before it sends "complete"), so the panel can be saved
+                // beside it — fire-and-forget, never blocking the composer.
+                imagesPromise.then(panel => saveTopicImages(
+                    {chat_id, prompt: user_prompts, panel}
+                )).catch(() => {});
                 if (!streamed && !chat_status_shown) assistantMessage.remove();
             } catch (error) {
                 assistantMessage.classList.remove("markdown-body");
@@ -4094,21 +4104,48 @@
 
         async function loadTopicImages({prompt, anchor})
         {
+            // Returns the panel payload (or null when nothing usable
+            // came back): the caller saves it with the reply once the
+            // stream completes, so a reload renders the pictures again.
             try {
                 const result = await fetch("/api/chat/images", {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({prompt})
                 });
-                if (!result.ok) return;
+                if (!result.ok) return null;
                 const data = await result.json();
-                const images = (data.images || []).filter(
+                if (!data || !Array.isArray(data.images)) return null;
+                const images = data.images.filter(
                     item => item && safeTopicUrl(item.url)
                 );
-                if (!images.length || !anchor || !anchor.isConnected) return;
-                anchor.after(buildTopicImagesPanel(data, images));
+                if (images.length && anchor && anchor.isConnected) {
+                    anchor.after(buildTopicImagesPanel(data, images));
+                }
+                return data;
             } catch (error) {
                 // The image panel is optional; a failure renders nothing.
+                return null;
+            }
+        }
+
+        async function saveTopicImages({chat_id, prompt, panel})
+        {
+            // The live panel already rendered; this only stores it with
+            // the chat's history so a reload shows it again (and merges
+            // any new pictures into the saved panel).
+            if (!panel || !Array.isArray(panel.images) || !panel.images.length) {
+                return;
+            }
+            try {
+                await fetch("/api/chat/images/save", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({chat_id, prompt, panel})
+                });
+            } catch (error) {
+                // Best effort: saving the panel must never disturb the
+                // chat — a reload may simply not show it again.
             }
         }
 
@@ -4387,6 +4424,21 @@
             chat_html_seen.clear();
 
             for (const message of messages) {
+                if (message.role === "image") {
+                    // The image panel saved beside the reply by the
+                    // image side worker: rendered here exactly like the
+                    // live one, so a reload shows the pictures again.
+                    const panel = message.panel;
+                    const images = (
+                        panel && Array.isArray(panel.images) ? panel.images : []
+                    ).filter(item => item && safeTopicUrl(item.url));
+                    if (images.length) {
+                        chat_messages.append(
+                            buildTopicImagesPanel(panel, images)
+                        );
+                    }
+                    continue;
+                }
                 if (message.role !== "user" && message.role !== "assistant") {
                     continue;
                 }

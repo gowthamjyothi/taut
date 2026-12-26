@@ -22,6 +22,13 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from app import server as server_module
+from agents.login_context import (
+    clear_login_context,
+    current_login_email,
+    current_login_provider,
+    google_connection_allowed,
+    set_login_context,
+)
 from taut_mcp.server.tools import google as google_tools
 from taut_mcp.server.tools.google import GoogleClient, GoogleError
 
@@ -426,24 +433,44 @@ class FakeChatTable:
 
 
 class FakeGoogleTable:
+    """A tiny in-memory taut_google_accounts: eq() really filters (a
+    row only matches the email it was stored for — the exact join the
+    Google gate relies on), upsert() records its payload."""
+
     def __init__(self, rows=None):
         self.rows = rows if rows is not None else []
         self.upserts = []
+        self._filters: dict = {}
 
     def select(self, *_columns):
+        self._filters = {}
         return self
 
-    def eq(self, *_args):
+    def eq(self, column, value):
+        self._filters[column] = value
         return self
 
     def limit(self, _count):
         return self
 
     def execute(self):
-        return SimpleNamespace(data=self.rows)
+        try:
+            matched = [
+                row for row in self.rows
+                if all(
+                    row.get(key) == value
+                    for key, value in self._filters.items()
+                )
+            ]
+            return SimpleNamespace(data=matched)
+        finally:
+            self._filters = {}
 
     def upsert(self, payload, on_conflict=None):
         self.upserts.append({"payload": payload, "on_conflict": on_conflict})
+        return self
+
+    def update(self, _payload):
         return self
 
 
@@ -534,10 +561,10 @@ class _FakeGoogleClient:
 
 
 class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
-    async def _run_chat(self, llm, chat_table, google_table):
+    async def _run_chat(self, llm, chat_table, google_table, provider="google"):
         from app.server import ChatRequest
 
-        request = _fake_request({"email": EMAIL})
+        request = _fake_request({"email": EMAIL, "provider": provider})
         server_module._GOOGLE_CLIENTS.clear()
         req = ChatRequest(chat_id=CHAT_ID, user_prompt="check mail", effort="low")
         with (
@@ -555,7 +582,9 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_google_tools_hidden_without_configuration(self):
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
-        google_table = FakeGoogleTable(rows=[{"refresh_token": "rt"}])
+        google_table = FakeGoogleTable(
+            rows=[{"email": EMAIL, "refresh_token": "rt"}]
+        )
 
         with patch.dict(
             "os.environ", {"google_client_id": "", "google_client_secret": ""},
@@ -590,7 +619,7 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
             FakeStream([_content_chunk("Found the invoice.")]),
         ])
         chat_table = FakeChatTable(rows=_chat_row())
-        google_table = FakeGoogleTable(rows=[{"refresh_token": "rt"}])
+        google_table = FakeGoogleTable(rows=[{"email": EMAIL, "refresh_token": "rt"}])
 
         env = {"google_client_id": "cid", "google_client_secret": "csecret"}
         with (
@@ -616,6 +645,65 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
             ["status", "delta", "complete"],
         )
         self.assertEqual(events[0]["text"], "Searching your Gmail...")
+
+    async def test_github_login_never_gets_google_tools(self):
+        # The loophole this guards: the user's email HAS a connected
+        # Google account, but the session signed in with GitHub — the
+        # tools must stay away regardless of the stored row.
+        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(
+            rows=[{"email": EMAIL, "refresh_token": "rt"}]
+        )
+
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with (
+            patch.dict("os.environ", env, clear=False),
+            patch.object(server_module, "GoogleClient", _FakeGoogleClient),
+        ):
+            events = await self._run_chat(
+                llm, chat_table, google_table, provider="github"
+            )
+
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["messages"][0]["content"],
+            server_module.CHAT_SYSTEM_PROMPT,
+        )
+        self.assertEqual([event["type"] for event in events], ["delta", "complete"])
+
+    async def test_legacy_session_without_provider_fails_closed(self):
+        # A session from before the provider was tracked has no
+        # "provider" field: it also fails closed (a re-login fixes it).
+        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(
+            rows=[{"email": EMAIL, "refresh_token": "rt"}]
+        )
+
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with (
+            patch.dict("os.environ", env, clear=False),
+            patch.object(server_module, "GoogleClient", _FakeGoogleClient),
+        ):
+            await self._run_chat(llm, chat_table, google_table, provider=None)
+
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+
+    async def test_connected_row_for_another_email_is_invisible(self):
+        # The stored connection is per email: another account's row
+        # must never serve this user, even on a Google login.
+        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(
+            rows=[{"email": "someone-else@example.test", "refresh_token": "rt"}]
+        )
+
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with patch.dict("os.environ", env, clear=False):
+            await self._run_chat(llm, chat_table, google_table, provider="google")
+
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
 
     async def test_dispatch_requires_a_connection(self):
         result = await server_module.run_chat_tool(
@@ -711,8 +799,15 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 400)
 
     async def test_callback_signs_in_and_stores_tokens(self):
-        session = {"google_oauth_state": "expected", "google_redirect_uri":
-                   "https://taut.twss.shop/api/auth/google/callback"}
+        session = {
+            "google_oauth_state": "expected",
+            "google_redirect_uri":
+                "https://taut.twss.shop/api/auth/google/callback",
+            # A stale GitHub login in this browser must not survive the
+            # Google sign-in.
+            "github_token": "gh-old",
+            "github_auth": "github_app",
+        }
         request = self._request(session=session)
         google_table = FakeGoogleTable()
         token_data = {
@@ -755,6 +850,11 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["location"], "/")
         self.assertEqual(request.session["email"], "user@gmail.test")
         self.assertEqual(request.session["user"], "Google User")
+        # The session records HOW it signed in: only Google logins
+        # reach the Google tools, and the old GitHub token is gone.
+        self.assertEqual(request.session["provider"], "google")
+        self.assertNotIn("github_token", request.session)
+        self.assertNotIn("github_auth", request.session)
         # The refresh token was stored per user for later tool calls.
         upsert = google_table.upserts[0]
         self.assertEqual(upsert["on_conflict"], "email")
@@ -766,7 +866,9 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
         # Google returns refresh_token only on the first consent.
         session = {"google_oauth_state": "expected"}
         request = self._request(session=session)
-        google_table = FakeGoogleTable(rows=[{"refresh_token": "old-rt"}])
+        google_table = FakeGoogleTable(rows=[
+            {"email": "user@gmail.test", "refresh_token": "old-rt"}
+        ])
         token_data = {"access_token": "at-2", "expires_in": 3600}
         userinfo = {"email": "user@gmail.test", "email_verified": True}
         env = {"google_client_id": "cid", "google_client_secret": "csecret"}
@@ -810,15 +912,22 @@ class AgentGoogleEnvironmentTests(unittest.TestCase):
         )
         return manager
 
+    def setUp(self):
+        clear_login_context()
+        self.addCleanup(clear_login_context)
+
+    def _connected_rows(self):
+        return [{"email": EMAIL, "refresh_token": "rt"}]
+
     def test_plugin_off_means_no_env(self):
-        manager = self._manager(google_rows=[{"refresh_token": "rt"}])
+        manager = self._manager(google_rows=self._connected_rows())
         env = manager._google_environment(
             EMAIL, {"plugins": ["web", "github"]}
         )
         self.assertEqual(env, {})
 
     def test_unconfigured_means_no_env(self):
-        manager = self._manager(google_rows=[{"refresh_token": "rt"}])
+        manager = self._manager(google_rows=self._connected_rows())
         with patch.dict(
             "os.environ",
             {"google_client_id": "", "google_client_secret": ""},
@@ -842,7 +951,9 @@ class AgentGoogleEnvironmentTests(unittest.TestCase):
         self.assertEqual(env, {})
 
     def test_connected_plugin_builds_the_env(self):
-        manager = self._manager(google_rows=[{"refresh_token": "rt"}])
+        # No request context (a scheduled background run): the stored
+        # per-account consent decides.
+        manager = self._manager(google_rows=self._connected_rows())
         with patch.dict(
             "os.environ",
             {"google_client_id": "cid", "google_client_secret": "csecret"},
@@ -859,8 +970,82 @@ class AgentGoogleEnvironmentTests(unittest.TestCase):
         })
 
     def test_no_email_means_no_env(self):
-        manager = self._manager(google_rows=[{"refresh_token": "rt"}])
+        manager = self._manager(google_rows=self._connected_rows())
         env = manager._google_environment(None, {"plugins": ["google"]})
+        self.assertEqual(env, {})
+
+    def test_github_login_never_gets_the_env(self):
+        # The loophole this guards: the email has a connected Google
+        # account, but the request signed in with GitHub — the agent's
+        # MCP subprocess must not receive the refresh token.
+        manager = self._manager(google_rows=self._connected_rows())
+        set_login_context(EMAIL, "github")
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
+        ):
+            env = manager._google_environment(
+                EMAIL, {"plugins": ["google"]}
+            )
+        self.assertEqual(env, {})
+
+    def test_github_app_login_never_gets_the_env(self):
+        manager = self._manager(google_rows=self._connected_rows())
+        set_login_context(EMAIL, "github_app")
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
+        ):
+            env = manager._google_environment(
+                EMAIL, {"plugins": ["google"]}
+            )
+        self.assertEqual(env, {})
+
+    def test_google_login_gets_the_env(self):
+        manager = self._manager(google_rows=self._connected_rows())
+        set_login_context(EMAIL, "google")
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
+        ):
+            env = manager._google_environment(
+                EMAIL, {"plugins": ["google"]}
+            )
+        self.assertEqual(env["TAUT_GOOGLE_REFRESH_TOKEN"], "rt")
+
+    def test_legacy_request_login_fails_closed(self):
+        # A request whose session predates provider tracking: no
+        # provider, no env (a re-login fixes it).
+        manager = self._manager(google_rows=self._connected_rows())
+        set_login_context(EMAIL, None)
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
+        ):
+            env = manager._google_environment(
+                EMAIL, {"plugins": ["google"]}
+            )
+        self.assertEqual(env, {})
+
+    def test_row_for_another_email_is_invisible(self):
+        manager = self._manager(
+            google_rows=[
+                {"email": "someone-else@example.test", "refresh_token": "rt"}
+            ]
+        )
+        set_login_context(EMAIL, "google")
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
+        ):
+            env = manager._google_environment(
+                EMAIL, {"plugins": ["google"]}
+            )
         self.assertEqual(env, {})
 
 
@@ -877,6 +1062,164 @@ class GooglePluginCatalogTests(unittest.TestCase):
         self.assertIn("gmail_search", plugin["tools"])
         self.assertIn("tasks_create", plugin["tools"])
         self.assertIn("calendar_create_event", plugin["tools"])
+
+
+# --- Plugin enable gating + GitHub email selection ----------------------------
+
+
+class PluginEnableGatingTests(unittest.IsolatedAsyncioTestCase):
+    """Enabling the google plugin requires an actual Google login."""
+
+    def setUp(self):
+        server_module._GOOGLE_CLIENTS.clear()
+        self.addCleanup(server_module._GOOGLE_CLIENTS.clear)
+
+    async def _toggle(self, session, google_rows, enabled=True):
+        from app.server import AgentPluginToggleRequest
+
+        request = _fake_request(session)
+        req = AgentPluginToggleRequest(enabled=enabled)
+        google_table = FakeGoogleTable(rows=google_rows)
+        get_plugins = AsyncMock(return_value={"plugins": []})
+        save_plugins = AsyncMock(return_value={"plugins": ["google"]})
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with (
+            patch.dict("os.environ", env, clear=False),
+            patch.object(server_module, "sup", _fake_sup(
+                FakeChatTable(), google_table
+            )),
+            patch.object(server_module.agent_manager, "get_plugins",
+                         get_plugins),
+            patch.object(server_module.agent_manager, "save_plugins",
+                         save_plugins),
+        ):
+            return await server_module.toggle_agent_plugin(
+                "agent-1", "google", req, request
+            )
+
+    async def test_github_login_cannot_enable_the_plugin(self):
+        session = {"email": EMAIL, "provider": "github"}
+        with self.assertRaises(server_module.HTTPException) as raised:
+            await self._toggle(
+                session, [{"email": EMAIL, "refresh_token": "rt"}]
+            )
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("Connect Google first", str(raised.exception.detail))
+
+    async def test_connected_google_login_enables_the_plugin(self):
+        session = {"email": EMAIL, "provider": "google"}
+        result = await self._toggle(
+            session, [{"email": EMAIL, "refresh_token": "rt"}]
+        )
+        self.assertEqual(result, {"plugins": ["google"]})
+
+    async def test_google_login_without_a_row_cannot_enable(self):
+        # Logged in with Google, but no stored refresh token (the
+        # taut_google_accounts table is missing or the upsert failed).
+        session = {"email": EMAIL, "provider": "google"}
+        with self.assertRaises(server_module.HTTPException) as raised:
+            await self._toggle(session, [])
+        self.assertEqual(raised.exception.status_code, 400)
+
+    async def test_save_plugins_rejects_google_without_a_login(self):
+        from app.server import AgentPluginsRequest
+
+        request = _fake_request({"email": EMAIL, "provider": "github"})
+        req = AgentPluginsRequest(plugins=["web", "google"])
+        with (
+            patch.dict(
+                "os.environ",
+                {"google_client_id": "cid", "google_client_secret": "csecret"},
+                clear=False,
+            ),
+            patch.object(server_module, "sup", _fake_sup(
+                FakeChatTable(),
+                FakeGoogleTable(rows=[{"email": EMAIL, "refresh_token": "rt"}]),
+            )),
+            self.assertRaises(server_module.HTTPException) as raised,
+        ):
+            await server_module.save_agent_plugins("agent-1", req, request)
+        self.assertEqual(raised.exception.status_code, 400)
+
+
+class SelectGithubEmailTests(unittest.TestCase):
+    """The GitHub login only accepts the primary VERIFIED email."""
+
+    def test_picks_primary_verified(self):
+        entries = [
+            {"email": "other@x.test", "primary": False, "verified": True},
+            {"email": "main@x.test", "primary": True, "verified": True},
+        ]
+        self.assertEqual(
+            server_module._select_github_email(entries), "main@x.test"
+        )
+
+    def test_rejects_unverified_primary(self):
+        entries = [
+            {"email": "main@x.test", "primary": True, "verified": False},
+        ]
+        self.assertIsNone(server_module._select_github_email(entries))
+
+    def test_rejects_unverified_secondary_even_when_only_email(self):
+        # The old fallback accepted ANY email — including one the GitHub
+        # user merely listed (someone else's address) — which let a
+        # GitHub login land on that email's connected Google account.
+        entries = [
+            {"email": "victim@x.test", "primary": False, "verified": False},
+        ]
+        self.assertIsNone(server_module._select_github_email(entries))
+
+    def test_ignores_junk_entries(self):
+        entries = [
+            "not-a-dict",
+            {"email": "", "primary": True, "verified": True},
+            {"primary": True, "verified": True},  # no email
+        ]
+        self.assertIsNone(server_module._select_github_email(entries))
+
+
+class LoginContextMiddlewareTests(unittest.IsolatedAsyncioTestCase):
+    """The login context middleware + its position in the stack."""
+
+    def setUp(self):
+        clear_login_context()
+        self.addCleanup(clear_login_context)
+
+    async def test_middleware_publishes_the_session_login(self):
+        seen = {}
+
+        async def inner_app(scope, receive, send):
+            seen["email"] = current_login_email()
+            seen["provider"] = current_login_provider()
+
+        middleware = server_module.LoginContextMiddleware(inner_app)
+        await middleware(
+            {"type": "http", "session": {"email": "e@x.test",
+                                         "provider": "github"}},
+            None,
+            None,
+        )
+        self.assertEqual(seen, {"email": "e@x.test", "provider": "github"})
+        self.assertFalse(google_connection_allowed())
+
+    async def test_middleware_runs_inside_the_session_middleware(self):
+        # SessionMiddleware is added AFTER LoginContextMiddleware, so it
+        # wraps it: the session is loaded before the login middleware
+        # reads it.
+        classes = [
+            getattr(entry, "cls", None)
+            for entry in server_module.app.user_middleware
+        ]
+        from starlette.middleware.sessions import SessionMiddleware
+
+        self.assertIn(SessionMiddleware, classes)
+        self.assertIn(server_module.LoginContextMiddleware, classes)
+        # user_middleware is newest-first and the newest is the outermost,
+        # so SessionMiddleware (added later) must come first in the list.
+        self.assertLess(
+            classes.index(SessionMiddleware),
+            classes.index(server_module.LoginContextMiddleware),
+        )
 
 
 if __name__ == "__main__":

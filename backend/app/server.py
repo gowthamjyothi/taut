@@ -46,6 +46,7 @@ from agents.manager import (
 )
 from agents.browser_service import BrowserServiceError, browser_service
 from agents.context import AGENT_CONTEXT_WINDOW_TOKENS
+from agents.login_context import set_login_context
 from agents.storage import WorkspaceStorageError
 from app import github_app
 from mcp.shared.exceptions import McpError
@@ -130,6 +131,14 @@ class TopicImagesRequest(BaseModel):
     prompt: str
     response: str = ""
 
+class TopicImageSaveRequest(BaseModel):
+    """The panel /api/chat/images produced for one user message, saved
+    back into the chat's history so a reload renders the pictures again
+    (a later panel for the same message merges in any new pictures)."""
+    chat_id: str
+    prompt: str
+    panel: dict
+
 logger = logging.getLogger(__name__)
 
 # Background agent runs that persist beyond a single SSE / HTTP connection.
@@ -137,7 +146,14 @@ logger = logging.getLogger(__name__)
 _agent_background_tasks: dict[str, asyncio.Task] = {}
 _agent_event_queues: dict[str, asyncio.Queue] = {}
 
-def chat_messages_from_row(row):
+def chat_row_entries(row):
+    """The persisted conversation entries of a chat row: user / assistant
+    messages plus the image panels saved beside them (role "image").
+
+    get_chat returns these to the frontend (which renders the panels on
+    reload), while the LLM input is built from chat_messages_from_row —
+    the model never sees the panels.
+    """
     content = row.get("content")
     if not content:
         return []
@@ -155,12 +171,27 @@ def chat_messages_from_row(row):
     if not isinstance(messages, list):
         return [{"role": row.get("role") or "user", "content": content}]
 
+    entries = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if (
+            message.get("role") in {"user", "assistant"}
+            and isinstance(message.get("content"), str)
+        ):
+            entries.append({"role": message["role"], "content": message["content"]})
+        elif message.get("role") == "image":
+            panel = _clean_topic_panel(message.get("panel"))
+            if panel is not None:
+                entries.append({"role": "image", "content": "", "panel": panel})
+    return entries
+
+
+def chat_messages_from_row(row):
     return [
-        {"role": message["role"], "content": message["content"]}
-        for message in messages
-        if isinstance(message, dict)
-        and message.get("role") in {"user", "assistant"}
-        and isinstance(message.get("content"), str)
+        {"role": entry["role"], "content": entry["content"]}
+        for entry in chat_row_entries(row)
+        if entry["role"] in {"user", "assistant"}
     ]
 
 llm = LLMClient()
@@ -592,9 +623,17 @@ def _google_env_config():
     return client_id, client_secret
 
 
-def _google_client_for(email: str) -> GoogleClient | None:
-    """The signed-in user's Google client, or None when they never logged
-    in with Google (or the connection is not configured)."""
+def _google_client_for(email: str, login_provider: str | None) -> GoogleClient | None:
+    """The signed-in user's Google client, or None when this session did
+    not sign in with Google (or the connection is not configured).
+
+    login_provider is how the current session signed in. Only "google"
+    reaches the stored connection: a GitHub (or GitHub App) login never
+    gets the Gmail / Tasks / Calendar tools, even when its email matches
+    a connected Google account — and a session from before the provider
+    was tracked fails closed too."""
+    if login_provider != "google":
+        return None
     config = _google_env_config()
     if config is None:
         return None
@@ -1062,6 +1101,31 @@ if not SESSION_SECRET:
         raise RuntimeError("SESSION_SECRET must be configured on Render")
     SESSION_SECRET = secrets.token_urlsafe(32)
 
+
+class LoginContextMiddleware:
+    """Publish the session's login identity into the request context.
+
+    The session records HOW the user signed in (``provider``: "google",
+    "github", "github_app"), but deeper layers — the agent manager —
+    only receive an email. This middleware runs INSIDE SessionMiddleware
+    (added before it, so it sits closer to the routes) and copies the
+    session's email + provider into the login context, where
+    _google_environment requires a Google login: a GitHub login never
+    reaches the stored Gmail connection, even when its email matches a
+    connected Google account. Background tasks spawned from a request
+    inherit the same context."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            session = scope.get("session") or {}
+            set_login_context(session.get("email"), session.get("provider"))
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(LoginContextMiddleware)
 app.add_middleware(
     SessionMiddleware,
     secret_key=SESSION_SECRET,
@@ -1185,10 +1249,14 @@ def token_count(request: Request):
     return {"token_count": token_total}
 
 
-async def _chat_stream(req, email, client, byok=False):
+async def _chat_stream(req, email, client, byok=False, login_provider=None):
     """The shared chat stream behind /chat: one system prompt, one tool
     loop, one saved history — whichever LLM client the caller resolved
     (TAUT's own or the user's saved BYOK pool) serves the completions.
+
+    login_provider is how the requesting session signed in; the Google
+    tools join only for Google logins (a GitHub login never reaches
+    them, even when its email matches a connected account).
     """
     chat_result = (
         sup.table("taut_chats")
@@ -1207,7 +1275,7 @@ async def _chat_stream(req, email, client, byok=False):
     # file, or Google tools when it wants them, otherwise just answer
     # normally. It is injected fresh on every request and the persistence
     # filter below keeps it out of the saved chat history.
-    google_client = _google_client_for(email)
+    google_client = _google_client_for(email, login_provider)
     if google_client is not None:
         tools = CHAT_TOOLS + CHAT_GOOGLE_TOOLS
         system_prompt = CHAT_SYSTEM_PROMPT + CHAT_GOOGLE_PROMPT_ADDON
@@ -1303,15 +1371,62 @@ async def _chat_stream(req, email, client, byok=False):
                         yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id), 'preview_token': chat_preview_token(req.chat_id)}, ensure_ascii=False)}\n\n"
 
             response_text = "".join(parts)
-            persisted = [
-                {"role": message["role"], "content": message["content"]}
-                for message in messages
-                if message["role"] in {"user", "assistant"}
-                and message.get("content")
-            ]
+            # The image panels the side worker saved beside earlier
+            # messages must survive this rewrite of the row: re-read it
+            # (a panel can land while this reply streams) and splice
+            # each saved panel back right after its own message.
+            try:
+                fresh = (
+                    sup.table("taut_chats")
+                    .select("content")
+                    .eq("chat_id", req.chat_id)
+                    .eq("email", email)
+                    .eq("role", "user")
+                    .limit(1)
+                    .execute()
+                )
+                saved_entries = (
+                    chat_row_entries(fresh.data[0])
+                    if getattr(fresh, "data", None)
+                    else chat_row_entries(chat_row)
+                )
+            except Exception:
+                saved_entries = chat_row_entries(chat_row)
+            panels_by_user: dict[int, dict] = {}
+            user_index = 0
+            for entry in saved_entries:
+                if entry["role"] == "user":
+                    user_index += 1
+                elif entry["role"] == "image":
+                    panels_by_user[user_index] = entry
+            persisted = []
+            seen_users = 0
+            for message in messages:
+                if message["role"] == "user":
+                    seen_users += 1
+                    if not message.get("content"):
+                        continue
+                    persisted.append(
+                        {"role": "user", "content": message["content"]}
+                    )
+                    panel_entry = panels_by_user.get(seen_users)
+                    if panel_entry is not None:
+                        persisted.append(panel_entry)
+                elif (
+                    message["role"] == "assistant"
+                    and message.get("content")
+                ):
+                    persisted.append(
+                        {"role": "assistant", "content": message["content"]}
+                    )
             sup.table("taut_chats").update({
                 "content": json.dumps(persisted, ensure_ascii=False),
-            }).eq("chat_id", req.chat_id).eq("email", email).execute()
+            # role="user": the chat's Browser-tab lane (role="browser")
+            # keeps its own history in the same table and must not be
+            # clobbered by a main-chat reply.
+            }).eq("chat_id", req.chat_id).eq("email", email).eq(
+                "role", "user"
+            ).execute()
             yield f"data: {json.dumps({'type': 'complete'}, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
@@ -1349,7 +1464,10 @@ async def get_response(req: ChatRequest, request: Request):
     # Saved BYOK providers run the chat on the user's own load-balanced
     # pool; without them TAUT's own configured key does.
     client, _manager = _user_llm_lane(email)
-    return await _chat_stream(req, email, client, byok=client is not llm)
+    return await _chat_stream(
+        req, email, client, byok=client is not llm,
+        login_provider=request.session.get("provider"),
+    )
 
 @app.post("/api/create_chat")
 def create_chat(req: CreateCHAT, request: Request):
@@ -1408,7 +1526,10 @@ def get_chat(chat_id: str, request: Request):
     )
     if not response.data:
         raise HTTPException(status_code=404, detail="Chat not found")
-    return {"messages": chat_messages_from_row(response.data[0])}
+    # chat_row_entries (not chat_messages_from_row): the image panels
+    # saved beside the replies are part of the history the reload
+    # renders; the LLM gets only the user/assistant messages.
+    return {"messages": chat_row_entries(response.data[0])}
 
 @app.get("/chat/{chat_id}")
 async def chat_page(chat_id: str, request: Request):
@@ -2392,6 +2513,29 @@ async def github_login():
     )
 
 
+def _select_github_email(email_entries: list) -> str | None:
+    """The GitHub account's primary verified email, or None.
+
+    Only a primary verified address may become the session identity:
+    GitHub lets an account list ANY address as a secondary email (the
+    owner never has to prove it), so accepting an unverified one would
+    let a GitHub login land on — and reach the Google tools of — an
+    email the user does not own.
+    """
+    return next(
+        (
+            entry["email"]
+            for entry in email_entries
+            if isinstance(entry, dict)
+            and entry.get("primary")
+            and entry.get("verified")
+            and isinstance(entry.get("email"), str)
+            and entry["email"].strip()
+        ),
+        None,
+    )
+
+
 @app.get("/api/callback")
 async def github_callback(code: str, request: Request):
     try:
@@ -2441,18 +2585,7 @@ async def github_callback(code: str, request: Request):
                         detail="GitHub returned an unexpected email response.",
                     )
                 email_entries = [entry for entry in emails if isinstance(entry, dict)]
-                primary = next(
-                    (
-                        e["email"]
-                        for e in email_entries
-                        if e.get("primary") and e.get("verified") and e.get("email")
-                    ),
-                    None,
-                )
-                email = primary or next(
-                    (e["email"] for e in email_entries if e.get("email")),
-                    None,
-                )
+                email = _select_github_email(email_entries)
     except httpx.TimeoutException as exc:
         raise HTTPException(
             status_code=504,
@@ -2462,9 +2595,17 @@ async def github_callback(code: str, request: Request):
     if not email:
         raise HTTPException(status_code=400, detail="No verified GitHub email found")
 
+    # A fresh login is one identity: stale fields from the other
+    # provider (a half-finished Google sign-in) must not ride along.
+    for stale in ("github_auth", "google_oauth_state", "google_redirect_uri"):
+        request.session.pop(stale, None)
     request.session["email"] = email
     request.session["user"] = github_user.get("login")
     request.session["github_token"] = access_token
+    # How this session signed in: the Google tools check this and stay
+    # away from a GitHub login even when its email matches a connected
+    # Google account.
+    request.session["provider"] = "github"
 
     return RedirectResponse("/")
 
@@ -2609,8 +2750,15 @@ async def google_callback(request: Request, code: str, state: str = ""):
         )
 
     await _upsert_google_account(google_email, token_data, userinfo)
+    # A fresh login is one identity: stale GitHub tokens from a
+    # previous login in this browser must not ride along.
+    for stale in ("github_token", "github_auth", "github_installation_id"):
+        request.session.pop(stale, None)
     request.session["email"] = google_email
     request.session["user"] = userinfo.get("name") or google_email
+    # How this session signed in: only Google logins reach the Gmail /
+    # Tasks / Calendar tools, so the gate needs this on the session.
+    request.session["provider"] = "google"
 
     return RedirectResponse("/")
 
@@ -2703,6 +2851,21 @@ async def toggle_agent_plugin(
             status_code=404,
             detail=f"Unknown plugin: {plugin_id}",
         )
+    if (
+        plugin_id == "google"
+        and req.enabled
+        and _google_client_for(email, request.session.get("provider")) is None
+    ):
+        # The Google plugin is a live account connection, not just a
+        # toggle: enabling it requires a Google login with a stored
+        # refresh token (a GitHub login never satisfies it).
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Connect Google first: log in with Google, then enable "
+                "the Google plugin"
+            ),
+        )
     try:
         current = await agent_manager.get_plugins(agent_id, email)
         plugins = set(current.get("plugins", []))
@@ -2723,6 +2886,17 @@ async def save_agent_plugins(
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    if (
+        "google" in (req.plugins or [])
+        and _google_client_for(email, request.session.get("provider")) is None
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Connect Google first: log in with Google, then enable "
+                "the Google plugin"
+            ),
+        )
     try:
         return await agent_manager.save_plugins(agent_id, email, req.plugins)
     except (AgentWorkflowError, WorkspaceStorageError) as exc:
@@ -2883,11 +3057,18 @@ def _github_app_sign_in(
     installation_id: str | None,
 ) -> RedirectResponse:
     """Store the GitHub App session and return the user to their agent."""
+    # A fresh login is one identity: a half-finished Google sign-in
+    # must not ride along.
+    for stale in ("google_oauth_state", "google_redirect_uri"):
+        request.session.pop(stale, None)
     request.session["email"] = identity["email"]
     request.session["user"] = identity["login"]
     for field, value in github_app.token_session_fields(token_data).items():
         request.session[field] = value
     request.session["github_auth"] = "github_app"
+    # How this session signed in: a GitHub App login never reaches the
+    # Google tools either.
+    request.session["provider"] = "github_app"
     if installation_id:
         request.session["github_installation_id"] = installation_id
     destination = request.session.pop("github_app_return", None) or "/"
@@ -3011,6 +3192,9 @@ def get_username(request: Request):
     return {
         "email": email,
         "user": request.session.get("user"),
+        # How this session signed in ("google" / "github" / "github_app"):
+        # the frontend can tell whether the Google tools are reachable.
+        "provider": request.session.get("provider"),
     }
 async def _create_chat_name_flow(chat_id, email, user_prompt, client):
     chat_result = (
@@ -3193,6 +3377,93 @@ MAX_TOPIC_IMAGES = 6
 MAX_TOPIC_SITES = 4
 
 
+def _clean_topic_panel(value) -> dict | None:
+    """Validate and bound an image panel from any untrusted source.
+
+    The panel travels through the browser (the side worker's reply is
+    POSTed back for saving) and lives inside the chat row's JSON, so
+    every field is checked, trimmed, and capped before it is stored or
+    re-rendered. A panel without usable pictures is worthless: None
+    (the frontend only renders panels with at least one image)."""
+    if not isinstance(value, dict):
+        return None
+
+    def _text(raw, cap):
+        text = str(raw or "").strip()
+        return text[:cap]
+
+    images = []
+    for item in (value.get("images") or [])[:MAX_TOPIC_IMAGES]:
+        if not isinstance(item, dict):
+            continue
+        url = _text(item.get("url"), 2000)
+        if not url:
+            continue
+        images.append({
+            "url": url,
+            "alt": _text(item.get("alt"), 300),
+            "source_url": _text(item.get("source_url"), 2000),
+            "source_name": _text(item.get("source_name"), 200),
+        })
+    if not images:
+        return None
+    sites = []
+    for item in (value.get("sites") or [])[:MAX_TOPIC_SITES]:
+        if not isinstance(item, dict):
+            continue
+        url = _text(item.get("url"), 2000)
+        if not url:
+            continue
+        sites.append({"title": _text(item.get("title"), 300), "url": url})
+    queries = []
+    for query in (value.get("queries") or [])[:MAX_TOPIC_IMAGE_QUERIES]:
+        query = _text(query, 120)
+        if query:
+            queries.append(query)
+    return {
+        "topic": _text(value.get("topic"), 120),
+        "queries": queries,
+        "provider": _text(value.get("provider"), 120),
+        "images": images,
+        "sites": sites,
+    }
+
+
+def _merge_topic_panels(old, new) -> dict:
+    """Fold a fresh panel into the saved one for the same message.
+
+    The saved pictures keep their positions; any image or reference site
+    not saved yet is inserted after them (deduped by URL), and the
+    freshest topic / queries / provider win."""
+    if not isinstance(old, dict):
+        return new
+    images = [
+        image for image in (old.get("images") or [])
+        if isinstance(image, dict)
+    ]
+    seen = {image.get("url") for image in images}
+    for image in new.get("images") or []:
+        if image.get("url") not in seen:
+            seen.add(image.get("url"))
+            images.append(image)
+    sites = [
+        site for site in (old.get("sites") or [])
+        if isinstance(site, dict)
+    ]
+    seen_sites = {site.get("url") for site in sites}
+    for site in new.get("sites") or []:
+        if site.get("url") not in seen_sites:
+            seen_sites.add(site.get("url"))
+            sites.append(site)
+    return _clean_topic_panel({
+        "topic": new.get("topic") or old.get("topic"),
+        "queries": new.get("queries") or old.get("queries"),
+        "provider": new.get("provider") or old.get("provider"),
+        "images": images[:MAX_TOPIC_IMAGES],
+        "sites": sites[:MAX_TOPIC_SITES],
+    })
+
+
 def _parse_topic_image_plan(raw: str) -> dict | None:
     """Pull {needs_images, topic, queries} out of an LLM reply.
 
@@ -3325,6 +3596,106 @@ async def chat_topic_images(req: TopicImagesRequest, request: Request):
         "images": images,
         "sites": sites[:MAX_TOPIC_SITES],
     }
+
+
+@app.post("/api/chat/images/save")
+async def save_chat_topic_images(req: TopicImageSaveRequest, request: Request):
+    """Persist the image side worker's panel beside its message.
+
+    The panel renders live the moment the side worker returns; this
+    endpoint saves it into the chat's history — a {"role": "image"} entry
+    right after the user message it belongs to — so a reload renders the
+    pictures again instead of dropping them (the panel used to exist only
+    in the live page). A later panel for the same message merges in: the
+    saved pictures keep their positions and any new ones are inserted.
+
+    The client calls this only after the reply stream completed, so the
+    chat row already holds the message the panel belongs to.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    prompt = req.prompt.strip()
+    if not req.chat_id.strip() or not prompt:
+        raise HTTPException(
+            status_code=400, detail="chat_id and prompt are required"
+        )
+    panel = _clean_topic_panel(req.panel)
+    if panel is None:
+        raise HTTPException(
+            status_code=400, detail="The image panel has no usable pictures"
+        )
+
+    result = (
+        sup.table("taut_chats")
+        .select("content")
+        .eq("chat_id", req.chat_id)
+        .eq("email", email)
+        .eq("role", "user")
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(result, "data", None) or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Chat not found")
+
+    # Read-modify-write on the chat row, guarded against the next reply's
+    # persist rewriting it first: the base content is re-checked right
+    # before the write, and a changed base simply restarts the merge on
+    # the fresh row (so a concurrent save can never drop a message).
+    base_content = rows[0].get("content")
+    for _attempt in range(3):
+        entries = chat_row_entries({"content": base_content})
+        # The LAST matching user message: a re-sent prompt must not
+        # attach its panel to an older, identical message.
+        index = None
+        for position, entry in enumerate(entries):
+            if entry["role"] == "user" and entry["content"] == prompt:
+                index = position
+        if index is None:
+            raise HTTPException(status_code=404, detail="Message not found")
+
+        existing = (
+            entries[index + 1]
+            if index + 1 < len(entries) and entries[index + 1]["role"] == "image"
+            else None
+        )
+        merged = _merge_topic_panels(
+            existing["panel"] if existing is not None else None, panel
+        )
+        image_entry = {"role": "image", "content": "", "panel": merged}
+        if existing is not None:
+            entries[index + 1] = image_entry
+        else:
+            entries.insert(index + 1, image_entry)
+        payload = json.dumps(entries, ensure_ascii=False)
+
+        check = (
+            sup.table("taut_chats")
+            .select("content")
+            .eq("chat_id", req.chat_id)
+            .eq("email", email)
+            .eq("role", "user")
+            .limit(1)
+            .execute()
+        )
+        check_rows = getattr(check, "data", None) or []
+        if not check_rows:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        latest = check_rows[0].get("content")
+        if latest != base_content:
+            base_content = latest
+            continue
+        sup.table("taut_chats").update({
+            "content": payload,
+        }).eq("chat_id", req.chat_id).eq("email", email).eq(
+            "role", "user"
+        ).execute()
+        return {"saved": True, "panel": merged}
+    raise HTTPException(
+        status_code=503,
+        detail="The chat is busy; try saving the images again",
+    )
 
 
 @app.post("/api/create_agent/{agent_id}")

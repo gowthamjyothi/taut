@@ -15,6 +15,7 @@ provider joined, caps), the fail-soft paths (a failed search, an LLM
 failure, the model saying no pictures), and the two image providers.
 """
 
+import json
 import os
 import unittest
 from types import SimpleNamespace
@@ -431,6 +432,538 @@ class TopicImageProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_query_raises(self):
         with self.assertRaises(ValueError):
             await web_tools.search_topic_images("  ")
+
+
+# --- Panel persistence: validation, merge, saving, reload --------------------
+#
+# The panel used to exist only in the live page: the side worker
+# rendered it once and a reload lost it. Now the client saves the panel
+# beside its message (POST /api/chat/images/save), the reply stream's
+# rewrite of the chat row splices saved panels back in, and the history
+# endpoint returns them so the reload renders them again.
+
+
+def _image(url, alt="a picture"):
+    return {
+        "url": url,
+        "alt": alt,
+        "source_url": "https://source.example/page",
+        "source_name": "Source",
+    }
+
+
+def _panel(images=None, sites=None, topic="Topic", queries=None,
+           provider="test"):
+    return {
+        "topic": topic,
+        "queries": queries if queries is not None else ["topic photo"],
+        "provider": provider,
+        "images": images if images is not None else [_image("https://img.example/a.png")],
+        "sites": sites if sites is not None else [],
+    }
+
+
+class TopicPanelCleanTests(unittest.TestCase):
+    def test_passes_a_valid_panel_through(self):
+        panel = _panel(
+            images=[_image("https://img.example/a.png", alt=" A ")],
+            sites=[{"title": "Site", "url": "https://site.example"}],
+        )
+        cleaned = server_module._clean_topic_panel(panel)
+        self.assertEqual(cleaned["topic"], "Topic")
+        self.assertEqual(cleaned["queries"], ["topic photo"])
+        self.assertEqual(cleaned["provider"], "test")
+        self.assertEqual(cleaned["images"][0]["alt"], "A")
+        self.assertEqual(cleaned["sites"], [
+            {"title": "Site", "url": "https://site.example"}
+        ])
+
+    def test_rejects_non_dicts_and_pictureless_panels(self):
+        self.assertIsNone(server_module._clean_topic_panel(None))
+        self.assertIsNone(server_module._clean_topic_panel("junk"))
+        self.assertIsNone(server_module._clean_topic_panel({"images": []}))
+        self.assertIsNone(server_module._clean_topic_panel(
+            {"images": [{"alt": "no url"}]}
+        ))
+        self.assertIsNone(server_module._clean_topic_panel(
+            {"images": ["not-a-dict"]}
+        ))
+
+    def test_caps_images_sites_and_queries(self):
+        images = [_image(f"https://img.example/{i}.png") for i in range(12)]
+        sites = [
+            {"title": f"S{i}", "url": f"https://s{i}.example"}
+            for i in range(8)
+        ]
+        cleaned = server_module._clean_topic_panel(
+            _panel(images=images, sites=sites, queries=["q1", "q2", "q3"])
+        )
+        self.assertEqual(len(cleaned["images"]), server_module.MAX_TOPIC_IMAGES)
+        self.assertEqual(len(cleaned["sites"]), server_module.MAX_TOPIC_SITES)
+        self.assertEqual(
+            len(cleaned["queries"]), server_module.MAX_TOPIC_IMAGE_QUERIES
+        )
+
+    def test_drops_entries_without_urls_and_caps_long_text(self):
+        cleaned = server_module._clean_topic_panel({
+            "topic": "T" * 500,
+            "images": [
+                _image("https://img.example/ok.png", alt="x" * 500),
+                {"url": "", "alt": "empty"},
+                "junk",
+            ],
+            "sites": [{"title": "no url"}, {"url": "https://ok.example"}],
+            "queries": ["", "  "],
+        })
+        self.assertEqual(len(cleaned["images"]), 1)
+        self.assertLessEqual(len(cleaned["topic"]), 120)
+        self.assertLessEqual(len(cleaned["images"][0]["alt"]), 300)
+        self.assertEqual(
+            cleaned["sites"], [{"title": "", "url": "https://ok.example"}]
+        )
+        self.assertEqual(cleaned["queries"], [])
+
+
+class TopicPanelMergeTests(unittest.TestCase):
+    def test_first_panel_is_used_as_is(self):
+        panel = _panel()
+        merged = server_module._merge_topic_panels(None, panel)
+        self.assertEqual(merged, server_module._clean_topic_panel(panel))
+
+    def test_new_images_are_inserted_after_the_saved_ones(self):
+        old = _panel(images=[_image("https://img.example/a.png")])
+        new = _panel(
+            images=[
+                _image("https://img.example/a.png"),  # already saved
+                _image("https://img.example/new.png"),
+            ],
+            sites=[
+                {"title": "Ref", "url": "https://ref.example"},
+            ],
+            topic="Fresh topic",
+        )
+        merged = server_module._merge_topic_panels(
+            server_module._clean_topic_panel(old), new
+        )
+        self.assertEqual(
+            [image["url"] for image in merged["images"]],
+            ["https://img.example/a.png", "https://img.example/new.png"],
+        )
+        self.assertEqual(merged["topic"], "Fresh topic")
+        self.assertEqual(
+            merged["sites"], [{"title": "Ref", "url": "https://ref.example"}]
+        )
+
+    def test_keeps_old_metadata_when_the_new_panel_is_bare(self):
+        old = server_module._clean_topic_panel(
+            _panel(topic="Old", provider="old-engine",
+                   queries=["old query"])
+        )
+        new = _panel(topic="", provider="", queries=[])
+        merged = server_module._merge_topic_panels(old, new)
+        self.assertEqual(merged["topic"], "Old")
+        self.assertEqual(merged["provider"], "old-engine")
+        self.assertEqual(merged["queries"], ["old query"])
+
+
+class ChatRowEntriesTests(unittest.TestCase):
+    def test_returns_messages_and_image_entries(self):
+        content = json.dumps([
+            {"role": "user", "content": "explain fastapi"},
+            {"role": "image", "content": "", "panel": _panel()},
+            {"role": "assistant", "content": "It is a framework."},
+        ])
+        entries = server_module.chat_row_entries({"content": content})
+        self.assertEqual(
+            [entry["role"] for entry in entries],
+            ["user", "image", "assistant"],
+        )
+        self.assertEqual(entries[1]["panel"]["topic"], "Topic")
+        self.assertEqual(entries[1]["panel"]["images"][0]["url"],
+                         "https://img.example/a.png")
+
+    def test_drops_broken_image_entries(self):
+        content = json.dumps([
+            {"role": "user", "content": "hi"},
+            {"role": "image", "panel": {"images": []}},  # worthless panel
+            {"role": "image", "panel": "junk"},
+            {"role": "assistant", "content": "hello"},
+        ])
+        entries = server_module.chat_row_entries({"content": content})
+        self.assertEqual(
+            [entry["role"] for entry in entries], ["user", "assistant"]
+        )
+
+    def test_the_llm_message_view_excludes_the_panels(self):
+        content = json.dumps([
+            {"role": "user", "content": "explain fastapi"},
+            {"role": "image", "content": "", "panel": _panel()},
+            {"role": "assistant", "content": "It is a framework."},
+        ])
+        messages = server_module.chat_messages_from_row({"content": content})
+        self.assertEqual(
+            messages,
+            [
+                {"role": "user", "content": "explain fastapi"},
+                {"role": "assistant", "content": "It is a framework."},
+            ],
+        )
+
+    def test_legacy_rows_still_parse(self):
+        self.assertEqual(
+            server_module.chat_row_entries({"content": ""}), []
+        )
+        # A plain pre-JSON row: the whole string is one message.
+        self.assertEqual(
+            server_module.chat_row_entries({"content": "hello", "role": "user"}),
+            [{"role": "user", "content": "hello"}],
+        )
+        self.assertEqual(
+            server_module.chat_messages_from_row(
+                {"content": "not json [", "role": "user"}
+            ),
+            [{"role": "user", "content": "not json ["}],
+        )
+
+
+class FakeChatRows:
+    """A tiny in-memory taut_chats with real eq() filtering and update()
+    semantics — enough to exercise the panel save + the reply stream's
+    row rewrite."""
+
+    def __init__(self, rows=None):
+        self.rows = [dict(row) for row in (rows or [])]
+        self._filters: dict = {}
+        self._columns: tuple = ()
+        self._limit = None
+        self._pending_update = None
+
+    def _matched(self):
+        return [
+            row for row in self.rows
+            if all(
+                row.get(key) == value for key, value in self._filters.items()
+            )
+        ]
+
+    def select(self, *columns):
+        cols = []
+        for column in columns:
+            cols.extend(
+                part.strip() for part in column.split(",") if part.strip()
+            )
+        self._columns = tuple(cols)
+        return self
+
+    def update(self, payload):
+        self._pending_update = payload
+        return self
+
+    def eq(self, column, value):
+        self._filters[column] = value
+        return self
+
+    def limit(self, count):
+        self._limit = count
+        return self
+
+    def execute(self):
+        try:
+            if self._pending_update is not None:
+                matched = self._matched()
+                for row in matched:
+                    row.update(self._pending_update)
+                return SimpleNamespace(data=matched)
+            matched = self._matched()
+            if self._limit is not None:
+                matched = matched[: self._limit]
+            return SimpleNamespace(data=[
+                {key: row.get(key) for key in self._columns}
+                for row in matched
+            ])
+        finally:
+            self._filters = {}
+            self._limit = None
+            self._columns = ()
+            self._pending_update = None
+
+
+class SaveTopicImagesTests(unittest.IsolatedAsyncioTestCase):
+    def _chat_row(self, entries):
+        return [{
+            "chat_id": "chat-1",
+            "chat_name": "Chat",
+            "role": "user",
+            "email": EMAIL,
+            "content": json.dumps(entries),
+        }]
+
+    async def _save(self, table, prompt, panel, session=None):
+        from app.server import TopicImageSaveRequest
+
+        request = _fake_request(
+            session if session is not None else {"email": EMAIL}
+        )
+        req = TopicImageSaveRequest(
+            chat_id="chat-1", prompt=prompt, panel=panel
+        )
+        return await server_module.save_chat_topic_images(req, request)
+
+    async def test_requires_auth(self):
+        from app.server import TopicImageSaveRequest
+
+        req = TopicImageSaveRequest(
+            chat_id="chat-1", prompt="hi", panel=_panel()
+        )
+        with self.assertRaises(HTTPException) as raised:
+            await server_module.save_chat_topic_images(req, _fake_request())
+        self.assertEqual(raised.exception.status_code, 401)
+
+    async def test_requires_chat_id_prompt_and_a_usable_panel(self):
+        for chat_id, prompt, panel in (
+            ("", "hi", _panel()),
+            ("chat-1", "   ", _panel()),
+            ("chat-1", "hi", {"images": []}),
+            ("chat-1", "hi", {"images": [{"alt": "no url"}]}),
+        ):
+            from app.server import TopicImageSaveRequest
+
+            req = TopicImageSaveRequest(
+                chat_id=chat_id, prompt=prompt, panel=panel
+            )
+            with (
+                patch.object(server_module, "sup", SimpleNamespace(
+                    table=lambda _name: FakeChatRows()
+                )),
+                self.assertRaises(HTTPException) as raised,
+            ):
+                await server_module.save_chat_topic_images(
+                    req, _fake_request({"email": EMAIL})
+                )
+            self.assertEqual(raised.exception.status_code, 400)
+
+    async def test_unknown_chat_is_a_404(self):
+        table = FakeChatRows(rows=[])
+        with (
+            patch.object(server_module, "sup", SimpleNamespace(
+                table=lambda _name: table
+            )),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            await self._save(table, "hi", _panel())
+        self.assertEqual(raised.exception.status_code, 404)
+
+    async def test_prompt_not_in_the_history_is_a_404(self):
+        table = FakeChatRows(rows=self._chat_row([
+            {"role": "user", "content": "something else"},
+        ]))
+        with (
+            patch.object(server_module, "sup", SimpleNamespace(
+                table=lambda _name: table
+            )),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            await self._save(table, "hi", _panel())
+        self.assertEqual(raised.exception.status_code, 404)
+
+    async def test_saves_the_panel_right_after_its_message(self):
+        entries = [
+            {"role": "user", "content": "explain fastapi"},
+            {"role": "assistant", "content": "It is a framework."},
+        ]
+        table = FakeChatRows(rows=self._chat_row(entries))
+        with patch.object(server_module, "sup", SimpleNamespace(
+            table=lambda _name: table
+        )):
+            result = await self._save(table, "explain fastapi", _panel())
+
+        self.assertTrue(result["saved"])
+        saved = json.loads(table.rows[0]["content"])
+        self.assertEqual(
+            [entry["role"] for entry in saved],
+            ["user", "image", "assistant"],
+        )
+        self.assertEqual(
+            saved[1]["panel"]["images"][0]["url"],
+            "https://img.example/a.png",
+        )
+
+    async def test_attaches_to_the_last_matching_message(self):
+        entries = [
+            {"role": "user", "content": "same question"},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "same question"},
+            {"role": "assistant", "content": "second answer"},
+        ]
+        table = FakeChatRows(rows=self._chat_row(entries))
+        with patch.object(server_module, "sup", SimpleNamespace(
+            table=lambda _name: table
+        )):
+            await self._save(table, "same question", _panel())
+
+        saved = json.loads(table.rows[0]["content"])
+        # The panel sits after the LAST identical question, not the first.
+        self.assertEqual(
+            [(entry["role"], entry.get("content")) for entry in saved],
+            [
+                ("user", "same question"),
+                ("assistant", "first answer"),
+                ("user", "same question"),
+                ("image", ""),
+                ("assistant", "second answer"),
+            ],
+        )
+
+    async def test_merges_new_pictures_into_the_saved_panel(self):
+        entries = [
+            {"role": "user", "content": "explain fastapi"},
+            {"role": "image", "content": "", "panel": _panel(
+                images=[_image("https://img.example/a.png")],
+                topic="Old topic",
+            )},
+            {"role": "assistant", "content": "It is a framework."},
+        ]
+        table = FakeChatRows(rows=self._chat_row(entries))
+        new = _panel(
+            images=[
+                _image("https://img.example/a.png"),
+                _image("https://img.example/b.png"),
+            ],
+            topic="Fresh topic",
+        )
+        with patch.object(server_module, "sup", SimpleNamespace(
+            table=lambda _name: table
+        )):
+            result = await self._save(table, "explain fastapi", new)
+
+        self.assertEqual(
+            [image["url"] for image in result["panel"]["images"]],
+            ["https://img.example/a.png", "https://img.example/b.png"],
+        )
+        saved = json.loads(table.rows[0]["content"])
+        self.assertEqual(saved[1]["panel"]["topic"], "Fresh topic")
+        self.assertEqual(len(saved), 3)  # merged in place, not appended
+
+
+class FakeStreamLLM:
+    model = "test-model"
+
+    def __init__(self, streams):
+        self.streams = list(streams)
+
+    async def create_completion(self, **_kwargs):
+        return self.streams.pop(0)
+
+
+class _StreamChunks:
+    def __init__(self, text):
+        self._chunks = [
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=text, tool_calls=None),
+                )],
+            )
+        ]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+
+class ChatPanelPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    """The reply stream's rewrite of the chat row must keep the saved
+    panels (and leave the Browser-tab lane's row alone)."""
+
+    def _seed(self):
+        history = [
+            {"role": "user", "content": "explain fastapi"},
+            {"role": "image", "content": "", "panel": _panel(
+                images=[_image("https://img.example/saved.png")]
+            )},
+            {"role": "assistant", "content": "It is a framework."},
+        ]
+        return FakeChatRows(rows=[
+            {
+                "chat_id": "chat-1",
+                "chat_name": "Chat",
+                "role": "user",
+                "email": EMAIL,
+                "content": json.dumps(history),
+            },
+            {
+                "chat_id": "chat-1",
+                "chat_name": "Chat",
+                "role": "browser",  # the Browser tab's own lane
+                "email": EMAIL,
+                "content": json.dumps([{"role": "user",
+                                        "content": "browser hi"}]),
+            },
+        ])
+
+    async def test_reply_keeps_saved_panels_and_the_browser_lane(self):
+        from app.server import ChatRequest
+
+        table = self._seed()
+        llm = FakeStreamLLM([_StreamChunks("A fresh answer.")])
+        request = _fake_request({"email": EMAIL, "provider": "google"})
+        req = ChatRequest(
+            chat_id="chat-1", user_prompt="more please", effort="low"
+        )
+        with (
+            patch.object(
+                server_module, "_user_llm_lane",
+                return_value=(llm, None),
+            ),
+            patch.object(server_module, "sup", SimpleNamespace(
+                table=lambda _name: table
+            )),
+        ):
+            response = await server_module.get_response(req, request)
+            body = "".join(
+                [part async for part in response.body_iterator]
+            )
+
+        self.assertIn("complete", body)
+        saved = json.loads(table.rows[0]["content"])
+        self.assertEqual(
+            [(entry["role"], entry.get("content"))
+             for entry in saved],
+            [
+                ("user", "explain fastapi"),
+                ("image", ""),
+                ("assistant", "It is a framework."),
+                ("user", "more please"),
+                ("assistant", "A fresh answer."),
+            ],
+        )
+        self.assertEqual(
+            saved[1]["panel"]["images"][0]["url"],
+            "https://img.example/saved.png",
+        )
+        # The Browser lane keeps its own history.
+        browser = json.loads(table.rows[1]["content"])
+        self.assertEqual(
+            browser, [{"role": "user", "content": "browser hi"}]
+        )
+
+    async def test_history_endpoint_returns_the_image_entries(self):
+        table = self._seed()
+        with patch.object(server_module, "sup", SimpleNamespace(
+            table=lambda _name: table
+        )):
+            result = server_module.get_chat("chat-1", _fake_request(
+                {"email": EMAIL}
+            ))
+        roles = [entry["role"] for entry in result["messages"]]
+        self.assertEqual(roles, ["user", "image", "assistant"])
+        panel = result["messages"][1]["panel"]
+        self.assertEqual(
+            panel["images"][0]["url"], "https://img.example/saved.png"
+        )
 
 
 if __name__ == "__main__":
