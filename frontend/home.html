@@ -72,7 +72,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-o
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .home{max-width:960px;margin:auto;padding:40px 18px}
 .intro{text-align:center}
-.intro h1{font-size:46px;letter-spacing:.06em;margin-bottom:8px}
+.intro h1{font-size:46px;letter-spacing:.06em;margin-bottom:8px;display:flex;align-items:center;justify-content:center;gap:14px}
+.intro h1 svg{width:42px;height:42px;flex:none}
 .intro p{color:var(--mut);max-width:62ch;margin:0 auto 22px}
 .acts{display:flex;gap:12px;justify-content:center;margin-bottom:28px}
 .player{border-radius:12px;overflow:hidden}
@@ -88,13 +89,14 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-o
 /* app match */
 :root{--bg:#222;--soft:#1e1e1e;--panel:#252525;--line:#3d3d3d;--blue:#fff}
 .home{max-width:1040px}
-.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:0 0 24px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin:0 0 24px}
 .cards div{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 16px;color:var(--mut);font-size:14px;transition:border-color .2s,transform .2s}
 .cards div:hover{border-color:#fff;transform:translateY(-3px)}
 .cards svg{display:block;width:100%;height:90px;margin-bottom:12px}
 .cards b{display:block;color:#fff;font-size:16px;margin-bottom:4px}
 .ex{margin-top:32px}
-@media(max-width:700px){.cards{grid-template-columns:1fr}}
+@media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.cards{grid-template-columns:1fr}}
 .note{color:var(--mut);font-size:14px;text-align:center;margin-bottom:10px}
 .dock{pointer-events:none;user-select:none}
 #status{text-align:center;color:var(--mut);min-height:24px;margin-top:12px}
@@ -103,14 +105,61 @@ button:hover{filter:brightness(1.12)}
 #side{display:none}
 .tabs button{flex:none}
 .tabs #title{flex:0 1 auto}
+[hidden]{display:none!important}
+/* TAUT with Google: sample run (Gmail, Calendar, Tasks) */
+.g-note{margin-top:22px}
+#gplayer{margin:0 0 18px}
+.g-stage{height:580px;display:flex;flex-direction:column;background:#252525}
+.g-link{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:20px}
+.g-nodes{display:flex;align-items:center;width:min(100%,620px)}
+.g-node{width:92px;height:92px;flex:none;border-radius:24px;border:1px solid #555;background:#1b1b1b;color:#eee;display:grid;place-items:center;align-content:center;gap:4px;font-weight:700;font-size:15px;transition:.4s}
+.g-node svg{width:40px;height:40px}
+.g-on .g-node{border-color:#fff;box-shadow:0 0 30px #ffffff30}
+.g-wire{flex:1;height:2px;background:#3d3d3d;position:relative}
+.g-wire i{position:absolute;inset:0;background:#fff;transform-origin:left}
+.g-wire b{position:absolute;top:-4px;width:10px;height:10px;border-radius:50%;background:#fff}
+.g-chat{flex:1;min-height:0;display:flex;flex-direction:column}
+.g-log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px;background:#2b2b2b}
+.g-msg{padding:12px 16px;border-radius:12px;border:1px solid #3d3d3d;background:#242424;max-width:85%;align-self:flex-start;animation:g-pop .3s ease-out}
+.g-me{align-self:flex-end;background:#3a3a3a}
+.g-msg p+p{margin-top:8px}
+.g-step::before{content:"✓ ";font-weight:700}
+.g-step.g-run::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;border:2px solid #eee;border-top-color:transparent;border-radius:50%;animation:g-spin .8s linear infinite}
+@keyframes g-spin{to{transform:rotate(360deg)}}
+@keyframes g-pop{from{opacity:0;transform:translateY(8px)}}
+.g-dock{display:flex;gap:10px;padding:14px;border-top:1px solid #3d3d3d;pointer-events:none;user-select:none}
+.g-input{flex:1;min-width:0;min-height:54px;background:#1b1b1b;border:1px solid #3d3d3d;border-radius:8px;padding:8px 12px;color:#eee}
+.g-input:empty::before{content:"Enter your prompt";color:#777}
+.g-send{background:#fff;color:#111;border:0;border-radius:8px;padding:0 20px;font-weight:700;display:grid;place-items:center}
+.g-send.g-press{transform:scale(.93);background:#bbb}
+.g-hub{width:220px;height:260px;flex:none;position:relative}
+.g-hub>.g-node{position:absolute;left:0;top:84px;border-radius:50%}
+.g-sat{position:absolute;width:76px;height:76px;border-radius:18px;border:1px solid #555;background:#1b1b1b;color:#eee;display:grid;place-items:center;align-content:center;gap:4px;font-size:11px;font-weight:600;transition:.4s}
+.g-sat svg{width:32px;height:32px}
+.g-s1{left:92px;top:0}
+.g-s2{left:140px;top:92px}
+.g-s3{left:92px;top:184px}
+@media(max-width:600px){
+ .g-link{padding:12px}
+ .g-node{width:72px;height:72px;border-radius:18px;font-size:13px}
+ .g-node svg{width:30px;height:30px}
+ .g-hub{width:188px}
+ .g-hub>.g-node{top:94px}
+ .g-sat{width:66px;height:66px;font-size:10px}
+ .g-sat svg{width:26px;height:26px}
+ .g-s1{left:68px;top:12px}
+ .g-s2{left:122px;top:97px}
+ .g-s3{left:68px;top:182px}
+ .g-msg{max-width:100%}
+}
 </style>
 </head>
 <body>
 <main class="home">
 <div class="intro">
-<h1>TAUT</h1>
-<p>TAUT is an AI chat and agent workspace. Ask the chat for live web info, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
-<div class="cards"><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg><b>Live Info</b>Answers from the web, in chat.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg><b>Create Applications</b>Agents plan, build and hand you the files.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg><b>Git Connections</b>Send finished work to GitHub.</div></div>
+<h1><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M2 14Q12 6 22 14"/><circle cx="2" cy="14" r="1.8" fill="currentColor"/><circle cx="22" cy="14" r="1.8" fill="currentColor"/></svg>TAUT</h1>
+<p>TAUT is an AI chat and agent workspace. Ask the chat for live web info, send Gmail and manage Calendar and Tasks on your Google account, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
+<div class="cards"><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg><b>Live Info</b>Answers from the web, in chat.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg><b>Create Applications</b>Agents plan, build and hand you the files.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg><b>Git Connections</b>Send finished work to GitHub.</div><div><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><b>Google Apps</b>Gmail, Calendar and Tasks, from the same chat.</div></div>
 <div class="acts"><button type="button" data-kind="chat">+ New Chat</button><button type="button" data-kind="agent">+ New Agent</button></div>
 </div>
 <p id="status" role="status"></p>
@@ -139,9 +188,83 @@ button:hover{filter:brightness(1.12)}
 <div id="side" class="hide"></div>
 <div class="ctl"><button type="button" id="play">Play</button><input id="seek" type="range" min="0" max="46" step="0.1" value="0" aria-label="Seek"><span id="time">0:00 / 0:46</span></div>
 </section>
+<p class="note g-note">Sample run of TAUT with Google: Gmail and Calendar from one chat</p>
+<section class="player" id="gplayer" aria-label="Demo of TAUT with Google: Gmail, Calendar and Tasks">
+<div class="g-stage">
+<div class="g-link" id="g-link">
+<div class="g-nodes" id="g-nodes">
+<div class="g-node">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+<path d="M2 14Q12 6 22 14"/>
+<circle cx="2" cy="14" r="1.8" fill="currentColor"/>
+<circle cx="22" cy="14" r="1.8" fill="currentColor"/>
+</svg>
+<span>TAUT</span>
+</div>
+<div class="g-wire"><i id="g-fill"></i><b id="g-dot"></b></div>
+<div class="g-hub">
+<!-- Google Multi-Color G Logo -->
+<div class="g-node" aria-label="Google">
+<svg viewBox="0 0 48 48" aria-hidden="true">
+<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+</svg>
+</div>
+<!-- Gmail Icon -->
+<div class="g-sat g-s1" id="g-a1">
+<svg viewBox="0 0 48 48" aria-hidden="true">
+<path fill="#4285F4" d="M6 14v24c0 1.66 1.34 3 3 3h5V22.5L6 14z"/>
+<path fill="#34A853" d="M42 14v24c0 1.66-1.34 3-3 3h-5V22.5L42 14z"/>
+<path fill="#EA4335" d="M14 22.5 24 30l10-7.5V12L24 19.5 14 12v10.5z"/>
+<path fill="#C5221F" d="M6 12.5V14l8 8.5V12l-3.2-2.4C8.82 8.12 6 9.53 6 12.5z"/>
+<path fill="#FBBC04" d="M42 12.5V14l-8 8.5V12l3.2-2.4c1.98-1.48 4.8-.07 4.8 2.9z"/>
+</svg>
+<span>Gmail</span>
+</div>
+<!-- Google Calendar Icon -->
+<div class="g-sat g-s2" id="g-a2">
+<svg viewBox="0 0 48 48" aria-hidden="true">
+<rect x="6" y="6" width="36" height="36" rx="5" fill="#4285F4"/>
+<rect x="13" y="13" width="22" height="22" rx="2" fill="#fff"/>
+<path fill="#34A853" d="M35 35v7h2c2.76 0 5-2.24 5-5v-2h-7z"/>
+<path fill="#FBBC04" d="M6 35v2c0 2.76 2.24 5 5 5h2v-7H6z"/>
+<path fill="#1967D2" d="M35 6v7h7v-2c0-2.76-2.24-5-5-5h-2z"/>
+<text x="24" y="29.5" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="14" fill="#1A73E8">31</text>
+</svg>
+<span>Calendar</span>
+</div>
+<!-- Google Tasks Icon -->
+<div class="g-sat g-s3" id="g-a3">
+<svg viewBox="0 0 48 48" aria-hidden="true">
+<circle cx="24" cy="24" r="19" fill="#4285F4"/>
+<path d="M15.5 24.5 21 30l13-13" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="34" cy="17" r="2.6" fill="#FBBC04"/>
+</svg>
+<span>Tasks</span>
+</div>
+</div>
+</div>
+<p id="g-state" role="status"></p>
+</div>
+<div class="g-chat" id="g-chat" hidden>
+<div class="g-log" id="g-log"></div>
+<div class="g-dock" aria-hidden="true">
+<div class="g-input" id="g-input"></div>
+<div class="g-send" id="g-send">Send</div>
+</div>
+</div>
+</div>
+<div class="ctl">
+<button type="button" id="g-play">Play</button>
+<input id="g-seek" type="range" min="0" max="24" step="0.1" value="0" aria-label="Seek">
+</div>
+</section>
 <div class="ex"><h2>Try an example</h2>
 <h3>Chats</h3><button type="button" data-kind="chat" data-prompt="Search the web for the latest AI news and summarize the top stories">Search the web for the latest AI news and summarize the top stories</button><button type="button" data-kind="chat" data-prompt="Build a small HTML contact form with styling and give me the files">Build a small HTML contact form with styling and give me the files</button><button type="button" data-kind="chat" data-prompt="Find live weather for Hyderabad and write a short report">Find live weather for Hyderabad and write a short report</button>
-<h3>Agents</h3><button type="button" data-kind="agent" data-prompt="Plan and build a simple portfolio website I can preview">Plan and build a simple portfolio website I can preview</button><button type="button" data-kind="agent" data-prompt="Create a small to-do app with HTML, CSS, and JavaScript">Create a small to-do app with HTML, CSS, and JavaScript</button></div>
+<h3>Agents</h3><button type="button" data-kind="agent" data-prompt="Plan and build a simple portfolio website I can preview">Plan and build a simple portfolio website I can preview</button><button type="button" data-kind="agent" data-prompt="Create a small to-do app with HTML, CSS, and JavaScript">Create a small to-do app with HTML, CSS, and JavaScript</button>
+<h3>Google</h3><button type="button" data-kind="chat" data-prompt="Send an email to my friend seeking a new badminton racket for his birthday, and write it warmly">Send an email seeking a new badminton racket for a birthday</button><button type="button" data-kind="chat" data-prompt="Create a calendar event for my online exam tomorrow at 3 PM and give it a reminder">Create a calendar event for my online exam tomorrow at 3 PM</button><button type="button" data-kind="chat" data-prompt="Add a task to my Google Tasks list to practise badminton this weekend">Add a task to my Google Tasks list</button><button type="button" data-kind="chat" data-prompt="List my upcoming Google Calendar events and my open Google Tasks, then summarize my week">List my upcoming calendar events and open tasks</button></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -219,6 +342,68 @@ let held=matchMedia("(prefers-reduced-motion:reduce)").matches,visible=false;
 function auto_(){if(!held&&t<DUR)play(visible&&!document.hidden)}
 new IntersectionObserver(e=>{visible=e[0].isIntersecting;auto_()},{threshold:.35}).observe($("player"));
 document.addEventListener("visibilitychange",auto_);
+// TAUT with Google: a sample run of the same chat tools — one prompt sends
+// the Gmail and creates the calendar event. Same playback shape as the
+// player above: Play button, seek bar, and auto-play only while visible.
+const GPROMPT="Send a mail to b•••@gmail.com seeking a new badminton racket for his birthday, and add a task to the calendar: I have an online exam tomorrow at 3 PM.";
+const GREPLY=`<p><b>Both went through this time:</b></p>
+<p>✅ Email sent to b•••@gmail.com, subject "Birthday Wish — A New Badminton Racket?"</p>
+<p>Note: it went out with the sign-off [Your Name] since I didn't have your name. Tell me and I'll send a short follow-up with the correct signature.</p>
+<p>✅ Calendar event created: "Online Exam", tomorrow 3:00–4:00 PM IST, location Online.</p>
+<p>Heads-up: my first attempt landed at 8:30 PM because the timezone wasn't attached, so there are two "Online Exam" entries. I don't have a delete tool, so please remove the 8:30 PM one manually.</p>`;
+const GDUR=24;
+let gt=0,gplaying=false,glast=0,gkey="";
+function grender(){
+ const inChat=gt>=6;
+ $("g-link").hidden=inChat;
+ $("g-chat").hidden=!inChat;
+ const p=Math.min(1,Math.max(0,(gt-1)/2.5));
+ $("g-fill").style.transform="scaleX("+p+")";
+ $("g-dot").style.left="calc("+p*100+"% - 5px)";
+ $("g-nodes").classList.toggle("g-on",p===1);
+ [3.6,4.1,4.6].forEach((x,i)=>{
+  const e=$("g-a"+(i+1));
+  e.style.opacity=gt>x?1:.2;
+  e.style.transform=gt>x?"scale(1)":"scale(.8)";
+ });
+ $("g-state").textContent=p<1?"Connecting TAUT to Google…":"Connected. Gmail, Calendar and Tasks are ready.";
+ $("g-input").textContent=gt<12?GPROMPT.slice(0,Math.max(0,Math.floor((gt-6.5)/5*GPROMPT.length))):"";
+ $("g-send").classList.toggle("g-press",gt>=11.7&&gt<12);
+ const k=[12,13,16,18].filter(x=>gt>=x).length+"-"+(gt>=15.5)+(gt>=17.8);
+ if(k!==gkey){
+  gkey=k;
+  let h="";
+  if(gt>=12)h+='<div class="g-msg g-me">'+GPROMPT+'</div>';
+  if(gt>=13)h+='<div class="g-msg"><div class="g-step'+(gt<15.5?" g-run":"")+'">Gmail: send email</div>'+(gt>=16?'<div class="g-step'+(gt<17.8?" g-run":"")+'">Calendar: create event</div>':"")+'</div>';
+  if(gt>=18)h+='<div class="g-msg">'+GREPLY+'</div>';
+  $("g-log").innerHTML=h;
+  $("g-log").scrollTop=$("g-log").scrollHeight;
+ }
+ $("g-seek").value=gt;
+ $("g-play").textContent=gplaying?"Pause":gt>=GDUR?"Replay":"Play";
+}
+function gtick(now){
+ if(!gplaying)return;
+ gt=Math.min(GDUR,gt+Math.min(.1,(now-glast)/1000));
+ glast=now;
+ if(gt>=GDUR)gplaying=false;
+ grender();
+ if(gplaying)requestAnimationFrame(gtick);
+}
+function gplay(on){
+ if(on&&gt>=GDUR)gt=0;
+ const was=gplaying;
+ gplaying=on;
+ if(on&&!was){glast=performance.now();requestAnimationFrame(gtick)}
+ grender();
+}
+$("g-play").onclick=()=>{gheld=gplaying;gplay(!gplaying)};
+$("g-seek").oninput=e=>{gt=+e.target.value;gheld=true;gplay(false)};
+grender();
+let gheld=matchMedia("(prefers-reduced-motion:reduce)").matches,gvisible=false;
+function gauto(){if(!gheld&&gt<GDUR)gplay(gvisible&&!document.hidden)}
+new IntersectionObserver(e=>{gvisible=e[0].isIntersecting;gauto()},{threshold:.35}).observe($("gplayer"));
+document.addEventListener("visibilitychange",gauto);
 // tell the TAUT app which button was clicked
 document.querySelectorAll("[data-kind]").forEach(b=>b.onclick=()=>{
  if(parent===window){$("status").textContent="Open this page inside TAUT to start a chat or agent.";return}
