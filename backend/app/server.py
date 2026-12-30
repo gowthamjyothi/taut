@@ -936,6 +936,16 @@ async def home(request: Request):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "index.html")
 
+# The embedded home page: index.html shows it in an iframe and listens for
+# its postMessage({taut: "chat"|"agent", prompt}) so the New Chat, New
+# Agent and example buttons start real chats and agents in the app.
+@app.get("/home")
+@app.get("/home.html")
+async def home_page(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "home.html")
+
 @app.get("/dashboard")
 @app.get("/dashboard.html")
 async def dashboard_page(request: Request):

@@ -3,6 +3,7 @@
 from frontend/index.html so a browser can screenshot them."""
 
 from pathlib import Path
+import html
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
@@ -40,7 +41,16 @@ def tag_body(source, marker):
             cursor = end
 
 
-home = tag_body(source, '<div class="home-screen" id="home-screen">')
+# The home screen now frames the standalone /home page; the harness has no
+# server, so embed that page whole inside a srcdoc iframe — its own styles,
+# the demo player script and the buttons all keep working isolated.
+home_page = (FRONTEND / "home.html").read_text(encoding="utf-8")
+home = (
+    '<iframe title="TAUT home" style="width:100%;height:860px;border:1px solid #444;'
+    'border-radius:10px;background:#222" srcdoc="'
+    + html.escape(home_page, quote=True)
+    + '"></iframe>'
+)
 google_chat = tag_body(source, 'id="chat-google-apps-panel"')
 google_agent = tag_body(source, 'id="agent-google-apps-panel"')
 browser_chat = tag_body(source, 'id="chat-browser-agent-panel"')

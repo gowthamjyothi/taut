@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TAUT: AI chat and agent workspace</title>
+<meta name="description" content="Chat with live web info, let agents build application files, and send the work to GitHub.">
+<style>
+:root{color-scheme:dark;--bg:#121212;--panel:#252525;--soft:#222;--line:#3d3d3d;--ink:#eee;--mut:#9a9a9a;--blue:#fff;--ok:#e5e5e5}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 Arial,Helvetica,sans-serif}
+button{font:700 14px Arial,sans-serif;background:#fff;color:#111;border:0;border-radius:8px;padding:11px 20px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.player{max-width:1400px;margin:0 auto;background:var(--soft);border:1px solid var(--line)}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;margin:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden}
+.tabs{display:flex;gap:8px;padding:8px 12px 0;border-bottom:1px solid var(--line)}
+.tabs button{background:#2d2d2d;color:var(--mut);font-weight:400;border-radius:8px 8px 0 0;padding:10px 18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tabs button.sel{background:#383838;color:#fff}
+.tabs .plug{background:none;border:1px dashed var(--line);border-bottom:0}
+.pane{flex:1;min-height:0;display:none;flex-direction:column}
+.pane.sel{display:flex}
+.log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px;background:#2b2b2b}
+.msg{padding:12px 16px;border-radius:12px;background:#2d2d2d;border:1px solid var(--line);max-width:85%;align-self:flex-end}
+.msg.me{background:#3a3a3a}
+.plan{align-self:flex-end;width:85%;background:#2d2d2d;border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.task{display:flex;gap:10px;align-items:center;padding:4px 0;color:var(--mut)}
+.task i{flex:none;width:17px;height:17px;border-radius:50%;border:2px solid #555;font:700 10px/13px Arial;text-align:center;font-style:normal}
+.task.run{color:#fff}
+.task.run i{border-color:var(--blue);border-top-color:transparent;animation:spin .8s linear infinite}
+.task.done{color:var(--ink)}
+.task.done i{background:var(--ok);border-color:var(--ok);color:#111}
+@keyframes spin{to{transform:rotate(360deg)}}
+.dock{border-top:1px solid var(--line);padding:14px 16px}
+.model{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--mut);margin-bottom:14px}
+.model button.press{background:var(--blue);transform:scale(.95)}
+.composer{display:flex;gap:12px}
+.composer p{flex:1;min-width:0;height:54px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;background:#1b1b1b;border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:14px}
+.composer p:empty::before{content:"Enter your prompt";color:#777;margin:auto 0}
+.composer span{border:1px solid var(--line);background:#1b1b1b;border-radius:8px;padding:15px 16px}
+.site{flex:1;margin:12px;border-radius:8px;overflow:auto;background:#1b1b1b;position:relative}
+.empty{position:absolute;inset:0;display:grid;place-content:center;color:var(--mut)}
+/* KEVY preview keeps its brand colors in both themes */
+.k{display:none;color:#6a3f2e;background:#f6f0e4;font-family:Georgia,serif;text-align:center}
+.k.on{display:block}
+.knav{display:flex;justify-content:space-between;padding:8px 14px;font-size:11px}
+.knav b{letter-spacing:.35em;font-size:14px}
+.hero,.prod,.sci{display:none}
+.on>.hero{display:grid;grid-template-columns:1fr 1fr;height:250px;position:relative}
+.half{position:relative;overflow:hidden;font-size:52px;font-weight:700;display:grid;place-items:center;animation:wipe 1s ease both}
+.sage{background:#9caf88;color:#f6f0e4}
+.beige{background:#e8dcc8;animation-delay:.5s}
+.half s{position:absolute;top:-14px;width:12px;height:18px;border-radius:0 80% 0 80%;background:#6f8760;animation:fall 2.6s linear infinite}
+.beige s{width:6px;height:8px;border-radius:40%;background:#b0813c}
+@keyframes wipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+@keyframes fall{to{transform:translateY(280px) rotate(220deg)}}
+.on>.prod{display:block;background:#7a3e6b;color:#f6f0e4;padding:18px}
+.onion{width:92px;height:92px;margin:10px auto;border-radius:50% 50% 50% 50%/55% 55% 45% 45%;background:repeating-radial-gradient(ellipse at 50% 100%,#c18ab4 0 6px,#8d5380 7px 13px);animation:sway 4s ease-in-out infinite}
+@keyframes sway{50%{transform:rotate(7deg) scale(1.05)}}
+.chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.chips span{border:1px solid #e8dcc8;border-radius:20px;padding:2px 10px;font-size:11px}
+.on>.sci{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:14px;font-size:11px;perspective:500px}
+.sci div{background:#e8dcc8;border-radius:8px;padding:12px 6px;animation:tilt 1s ease both}
+@keyframes tilt{from{transform:rotateX(60deg);opacity:0}}
+#pf{padding:16px;overflow:auto}
+.files{display:flex;flex-direction:column;gap:8px}
+.files span{background:#1b1b1b;border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+.ctl{display:flex;gap:12px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}
+.ctl input{flex:1;min-width:0;accent-color:var(--blue)}
+.ctl span{color:var(--mut);font-size:13px}
+.hide{display:none!important}
+@media(max-width:800px){.app{grid-template-columns:minmax(0,1fr)}aside,.plug,.model span{display:none}.main{margin:8px}.tabs button{padding:8px 10px}.how{grid-template-columns:1fr}.top{padding:14px 16px;font-size:15px}.top em{margin-left:8px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.home{max-width:960px;margin:auto;padding:40px 18px}
+.intro{text-align:center}
+.intro h1{font-size:46px;letter-spacing:.06em;margin-bottom:8px}
+.intro p{color:var(--mut);max-width:62ch;margin:0 auto 22px}
+.acts{display:flex;gap:12px;justify-content:center;margin-bottom:28px}
+.player{border-radius:12px;overflow:hidden}
+.main{height:560px;margin:10px}
+.caps{display:grid;grid-template-columns:repeat(3,1fr);margin:32px 0;border-block:1px solid var(--line)}
+.caps div{padding:18px 16px;color:var(--mut);font-size:14px}
+.caps div+div{border-left:1px solid var(--line)}
+.caps b{display:block;color:#fff;font-size:16px;margin-bottom:4px}
+.ex h3{font-size:14px;color:var(--mut);margin:18px 0 10px}
+.ex button{background:var(--soft);color:var(--ink);border:1px solid var(--line);border-radius:30px;font-weight:400;margin:0 8px 8px 0;text-align:left}
+.ex button:hover{border-color:var(--blue)}
+@media(max-width:700px){.caps{grid-template-columns:1fr}.caps div+div{border-left:0;border-top:1px solid var(--line)}}
+/* app match */
+:root{--bg:#222;--soft:#1e1e1e;--panel:#252525;--line:#3d3d3d;--blue:#fff}
+.home{max-width:1040px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:0 0 24px}
+.cards div{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 16px;color:var(--mut);font-size:14px;transition:border-color .2s,transform .2s}
+.cards div:hover{border-color:#fff;transform:translateY(-3px)}
+.cards svg{display:block;width:100%;height:90px;margin-bottom:12px}
+.cards b{display:block;color:#fff;font-size:16px;margin-bottom:4px}
+.ex{margin-top:32px}
+@media(max-width:700px){.cards{grid-template-columns:1fr}}
+.note{color:var(--mut);font-size:14px;text-align:center;margin-bottom:10px}
+.dock{pointer-events:none;user-select:none}
+#status{text-align:center;color:var(--mut);min-height:24px;margin-top:12px}
+button:hover{filter:brightness(1.12)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+#side{display:none}
+.tabs button{flex:none}
+.tabs #title{flex:0 1 auto}
+</style>
+</head>
+<body>
+<main class="home">
+<div class="intro">
+<h1>TAUT</h1>
+<p>TAUT is an AI chat and agent workspace. Ask the chat for live web info, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
+<div class="cards"><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg><b>Live Info</b>Answers from the web, in chat.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg><b>Create Applications</b>Agents plan, build and hand you the files.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg><b>Git Connections</b>Send finished work to GitHub.</div></div>
+<div class="acts"><button type="button" data-kind="chat">+ New Chat</button><button type="button" data-kind="agent">+ New Agent</button></div>
+</div>
+<p id="status" role="status"></p>
+<p class="note">Sample run of an agent building a site</p>
+<section class="player" id="player" aria-label="Demo of TAUT completing a task">
+<div class="main">
+<div class="tabs" role="group" aria-label="Demo views"><button type="button" id="title" data-tab="pc">New chat</button><button type="button" data-tab="pb">Browser</button><button type="button" data-tab="pf">Files</button><button type="button" class="plug" tabindex="-1">+ plugin</button></div>
+<div class="pane" id="pc"><div class="log" id="log"></div></div>
+<div class="pane" id="pb">
+<div class="site">
+<div class="empty" id="empty">Waiting for a task</div>
+<div class="k" id="k">
+<div class="knav"><b>KEVY</b><span id="links">Home&emsp;Products&emsp;Science&emsp;Tips</span></div>
+<div id="s3"><div class="hero"><div class="half sage">KE</div><div class="half beige">VY</div></div></div>
+<div id="s4"><div class="prod"><h3>The magic of onion</h3><div class="onion"></div><div class="chips"><span>Onion</span><span>Sage</span><span>Fenugreek</span><span>Amla</span><span>Coconut</span></div></div></div>
+<div id="s5"><div class="sci"><div>Fenugreek soak</div><div>Sage rinse</div><div>Onion press</div></div></div>
+</div>
+</div>
+</div>
+<div class="pane" id="pf"><div class="files" id="files"></div></div>
+<div class="dock" aria-hidden="true">
+<div class="model"><span>Model: your selected model</span><button type="button" id="planbtn" tabindex="-1">Plan tasks</button></div>
+<div class="composer"><p id="typed"></p><span>MED ▾</span><button type="button" tabindex="-1">Send</button></div>
+</div>
+</div>
+<div id="side" class="hide"></div>
+<div class="ctl"><button type="button" id="play">Play</button><input id="seek" type="range" min="0" max="46" step="0.1" value="0" aria-label="Seek"><span id="time">0:00 / 0:46</span></div>
+</section>
+<div class="ex"><h2>Try an example</h2>
+<h3>Chats</h3><button type="button" data-kind="chat" data-prompt="Search the web for the latest AI news and summarize the top stories">Search the web for the latest AI news and summarize the top stories</button><button type="button" data-kind="chat" data-prompt="Build a small HTML contact form with styling and give me the files">Build a small HTML contact form with styling and give me the files</button><button type="button" data-kind="chat" data-prompt="Find live weather for Hyderabad and write a short report">Find live weather for Hyderabad and write a short report</button>
+<h3>Agents</h3><button type="button" data-kind="agent" data-prompt="Plan and build a simple portfolio website I can preview">Plan and build a simple portfolio website I can preview</button><button type="button" data-kind="agent" data-prompt="Create a small to-do app with HTML, CSS, and JavaScript">Create a small to-do app with HTML, CSS, and JavaScript</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const PROMPT="Build a cinematic hair care site for KEVY. Sage and beige lead, with coffee #6a3f2e and onion violet #7a3e6b. Split hero: sage leaves and water, then fenugreek powder. Add an Our Products page with animated onion, ingredients and 3D scrolling.";
+const NAME="KEVY Hair Care Brand Design";
+const TASKS=[
+["Scaffold Vite + React project","Scaffold ready: package.json, Vite config and entry files.",["package.json","vite.config.js","main.jsx"]],
+["Establish KEVY brand design system","Brand tokens set: sage, beige, coffee and onion violet.",["theme.css","Header.jsx"]],
+["Build split-screen hero","Hero done. Sage loads first, then fenugreek.",["Hero.jsx"]],
+["Build Our Products section","Onion rings, five ingredients and the serum highlight added.",["Products.jsx"]],
+["Add sections and 3D scroll effects","Science and Tips sections added, with reveal and tilt.",["Science.jsx","Tips.jsx"]],
+["Wire navigation and verify","Navigation wired. Static checks passed.",["useReveal.js"]]];
+const START=13,LEN=4.6,END=START+LEN*TASKS.length,DUR=46;
+const log=$("log");
+function el(cls,html,at){const d=document.createElement("div");d.className=cls+" hide";d.innerHTML=html;d.at=at;log.append(d);return d}
+el("msg me",PROMPT,7);
+el("msg","Agent created: <b>"+NAME+"</b>",8.2);
+const plan=el("plan","<b>Plan</b>"+TASKS.map(t=>'<div class="task"><i></i>'+t[0]+'</div>').join(""),10);
+TASKS.forEach((t,i)=>el("msg",t[1],START+LEN*(i+1)-.3));
+el("msg","<b>All 6 tasks complete.</b> Your KEVY site is in the preview.",END+1);
+const rows=[...plan.querySelectorAll(".task")];
+let t=0,playing=false,last=0,seen="",auto="";
+function tab(id){["pc","pb","pf"].forEach(p=>$(p).classList.toggle("sel",p===id));document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("sel",b.dataset.tab===id));seen=""}
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab(b.dataset.tab);render()});
+function render(){
+ const typing=t<7;
+ $("typed").textContent=typing?PROMPT.slice(0,Math.max(0,Math.floor((t-.5)/5.8*PROMPT.length))):"";
+ [...log.children].forEach(m=>m.classList.toggle("hide",t<m.at));
+ $("side").classList.toggle("hide",t<8);
+ const name=t<9?"New agent":NAME.slice(0,Math.ceil((t-9)*30));
+ $("side").textContent=$("title").textContent=t<8?"New chat":name||"New agent";
+ let done=0,files=[];
+ rows.forEach((r,i)=>{
+  const a=START+LEN*i,d=t>=a+LEN-.3,run=t>=a&&!d;
+  r.className="task"+(run?" run":"")+(d?" done":"")+(!run&&!d&&i>=Math.ceil((t-10)*4)?" hide":"");
+  r.firstChild.textContent=d?"✓":"";
+  if(d){done++;files.push(...TASKS[i][2])}
+ });
+ if($("files").childElementCount!==files.length)$("files").innerHTML=files.map(f=>"<span>"+f+"</span>").join("");
+ $("empty").classList.toggle("hide",done>0);
+ $("empty").textContent=t>=START?"Setting up the project…":"Waiting for a task";
+ const k=$("k");k.classList.toggle("on",done>=2);
+ $("links").classList.toggle("hide",done<2);
+ [["s3",3],["s4",4],["s5",5]].forEach(([id,n])=>$(id).classList.toggle("on",done>=n));
+ $("planbtn").classList.toggle("press",t>=9.4&&t<10.2);
+ const phase=(t-START)%LEN,view=t>END+4?"pf":(done>=2&&(t>=END||phase<1.6))?"pb":"pc";
+ if(view!==auto){auto=view;tab(view)}
+ const key=[...log.children].filter(m=>t>=m.at).length+"-"+done;
+ if(key!==seen){seen=key;log.scrollTop=log.scrollHeight;
+  const s=k.parentElement,target=done>=3&&done<6?$("s"+Math.min(done,5)):null;
+  s.scrollTo({top:target?target.offsetTop:0,behavior:"smooth"})}
+ $("seek").value=t;$("seek").setAttribute("aria-valuetext",Math.floor(t)+" of "+DUR+" seconds");
+ $("time").textContent="0:"+String(Math.floor(t)).padStart(2,"0")+" / 0:"+DUR;
+ $("play").textContent=playing?"Pause":t>=DUR?"Replay":"Play";
+}
+function tick(now){
+ if(!playing)return;
+ t=Math.min(DUR,t+(now-last)/1000);last=now;
+ if(t>=DUR)playing=false;
+ render();requestAnimationFrame(tick);
+}
+function play(on){
+ if(on&&t>=DUR)t=0;
+ const was=playing;playing=on;
+ if(on&&!was){last=performance.now();requestAnimationFrame(tick)}
+ render();
+}
+$("play").onclick=()=>{held=playing;play(!playing)};
+$("seek").oninput=e=>{t=+e.target.value;held=true;play(false)};
+document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{
+ $("player").scrollIntoView({behavior:"smooth"});t=0;play(true);
+});
+render();
+let held=matchMedia("(prefers-reduced-motion:reduce)").matches,visible=false;
+function auto_(){if(!held&&t<DUR)play(visible&&!document.hidden)}
+new IntersectionObserver(e=>{visible=e[0].isIntersecting;auto_()},{threshold:.35}).observe($("player"));
+document.addEventListener("visibilitychange",auto_);
+// tell the TAUT app which button was clicked
+document.querySelectorAll("[data-kind]").forEach(b=>b.onclick=()=>{
+ if(parent===window){$("status").textContent="Open this page inside TAUT to start a chat or agent.";return}
+ parent.postMessage({taut:b.dataset.kind,prompt:b.dataset.prompt||""},location.origin);
+});
+</script>
+</body>
+</html>

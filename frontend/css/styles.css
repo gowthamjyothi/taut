@@ -260,163 +260,28 @@ main {
     padding: 15px;
 }
 
-/* Home screen: what TAUT is, shown while no chat or agent is open.
-   Matches the app's dark shell: panel cards, icon lines, white actions. */
+/* Home screen: the /home page in an iframe — intro cards, the agent demo
+   player and example prompts. The page brings its own dark theme (#222);
+   this shell just frames it like the chat and agent windows. */
 .home-screen {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    background: #1e1e1e;
-    color: #eee;
+    display: block;
+    background: #222;
+    border: 1px solid #444;
     border-radius: 10px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 24px;
-    padding: 40px 18px;
+    overflow: hidden;
 }
 
 .home-screen[hidden] {
     display: none;
 }
 
-.home-title {
-    font-size: 44px;
-    letter-spacing: 0.06em;
-    color: #fff;
-}
-
-.home-tagline {
-    max-width: 62ch;
-    text-align: center;
-    font-size: 15px;
-    line-height: 1.55;
-    color: #9a9a9a;
-}
-
-/* 3-column icon cards; one column on small screens */
-.cards-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 20px;
-    max-width: 1040px;
-    width: 100%;
-    margin: 0 auto;
-}
-
-.feature-card {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-    background: #252525;
-    border: 1px solid #3d3d3d;
-    border-radius: 16px;
-    padding: 20px 16px;
-    color: #9a9a9a;
-    font-size: 14px;
-    transition: border-color 0.2s ease, transform 0.2s ease;
-}
-
-.feature-card:hover {
-    border-color: #fff;
-    transform: translateY(-3px);
-}
-
-.feature-card svg {
+.home-screen iframe {
     display: block;
     width: 100%;
-    height: 84px;
-    color: #eee;
-    margin-bottom: 12px;
-}
-
-.card-label {
-    display: block;
-    color: #fff;
-    font-size: 16px;
-    margin-bottom: 4px;
-}
-
-.card-text {
-    font-size: 14px;
-    color: #9a9a9a;
-}
-
-.home-actions {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    justify-content: center;
-}
-
-.home-actions button {
-    padding: 11px 20px;
-    background: #fff;
-    color: #111;
-    border: none;
-    border-radius: 8px;
-    font-size: 14px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: filter 0.15s ease;
-}
-
-.home-actions button:hover {
-    filter: brightness(0.9);
-}
-
-/* Sample prompts shown under the New Chat / New Agent buttons */
-.home-examples {
-    width: 100%;
-    max-width: 1040px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-}
-
-.home-examples-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: #fff;
-}
-
-.home-example-group {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.home-example-label {
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #9a9a9a;
-}
-
-.home-example-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
-.home-example-chip {
-    padding: 9px 14px;
-    background: #1e1e1e;
-    border: 1px solid #3d3d3d;
-    border-radius: 30px;
-    font-size: 13px;
-    font-weight: 400;
-    color: #eee;
-    cursor: pointer;
-    text-align: left;
-    transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.home-example-chip:hover {
-    border-color: #fff;
-    background: #252525;
+    height: 100%;
+    border: 0;
 }
 
 /* Shared Chrome-Style Window */
@@ -2024,15 +1889,8 @@ main {
         margin: 0 0 6px;
     }
 
-    .home-screen {
-        padding: 22px 10px;
-        gap: 16px;
-    }
-
-    .cards-grid {
-        grid-template-columns: 1fr;
-        max-width: none;
-    }
+    /* The /home iframe page handles its own small-screen layout, so the
+       home shell needs no extra responsive rules here. */
 
     .chat-history-section {
         grid-column: 1;

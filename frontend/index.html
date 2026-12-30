@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=8" />
+    <link rel="stylesheet" href="/css/styles.css?v=9" />
 </head>
 <body>
     <header>
@@ -52,62 +52,12 @@
         <!-- Right 70% Area -->
         <div class="user_chats">
 
-            <!-- Home screen: what TAUT is, shown while no chat or agent is open -->
+            <!-- Home screen: the full TAUT home page (cards, the agent demo
+                 player and example prompts) served at /home and shown here in
+                 an iframe. Its buttons postMessage the app, which starts the
+                 real chat or agent; see the "message" listener below. -->
             <div class="home-screen" id="home-screen">
-                <h1 class="home-title">TAUT</h1>
-                <p class="home-tagline">TAUT is an AI chat and agent workspace. Ask the chat for live web info, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
-                <div class="cards-grid">
-                    <div class="feature-card">
-                        <svg viewBox="0 0 120 60" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                            <circle cx="60" cy="30" r="22"/>
-                            <ellipse cx="60" cy="30" rx="10" ry="22"/>
-                            <path d="M38 30h44"/>
-                        </svg>
-                        <b class="card-label">Live Info</b>
-                        <span class="card-text">Answers from the web, in chat.</span>
-                    </div>
-                    <div class="feature-card">
-                        <svg viewBox="0 0 120 60" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                            <rect x="28" y="8" width="64" height="44" rx="4"/>
-                            <path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/>
-                        </svg>
-                        <b class="card-label">Create Applications</b>
-                        <span class="card-text">Agents plan, build and hand you the files.</span>
-                    </div>
-                    <div class="feature-card">
-                        <svg viewBox="0 0 120 60" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                            <circle cx="40" cy="14" r="6"/>
-                            <circle cx="40" cy="46" r="6"/>
-                            <circle cx="80" cy="22" r="6"/>
-                            <path d="M40 20v20M80 28c0 12-24 8-35 14"/>
-                        </svg>
-                        <b class="card-label">Git Connections</b>
-                        <span class="card-text">Send finished work to GitHub.</span>
-                    </div>
-                </div>
-                <div class="home-actions">
-                    <button type="button" onclick="newChat()">+ New Chat</button>
-                    <button type="button" onclick="newAgent().catch(showAgentError)">+ New Agent</button>
-                </div>
-                <div class="home-examples">
-                    <h2 class="home-examples-title">Try an example</h2>
-                    <div class="home-example-group">
-                        <p class="home-example-label">Chats</p>
-                        <div class="home-example-list">
-                            <button type="button" class="home-example-chip" onclick="startChatExample('Search the web for the latest AI news and summarize the top stories')">Search the web for the latest AI news and summarize the top stories</button>
-                            <button type="button" class="home-example-chip" onclick="startChatExample('Build a small HTML contact form with styling and give me the files')">Build a small HTML contact form with styling and give me the files</button>
-                            <button type="button" class="home-example-chip" onclick="startChatExample('Find live weather for Hyderabad and write a short report')">Find live weather for Hyderabad and write a short report</button>
-                        </div>
-                    </div>
-                    <div class="home-example-group">
-                        <p class="home-example-label">Agents</p>
-                        <div class="home-example-list">
-                            <button type="button" class="home-example-chip" onclick="startAgentExample('Plan and build a simple portfolio website I can preview')">Plan and build a simple portfolio website I can preview</button>
-                            <button type="button" class="home-example-chip" onclick="startAgentExample('Create a small to-do app with HTML, CSS, and JavaScript')">Create a small to-do app with HTML, CSS, and JavaScript</button>
-                            <button type="button" class="home-example-chip" onclick="startAgentExample('Write a project README and connect the work to GitHub')">Write a project README and connect the work to GitHub</button>
-                        </div>
-                    </div>
-                </div>
+                <iframe id="home-frame" src="/home" title="TAUT home"></iframe>
             </div>
 
             <!-- Shared Chrome-Style Window -->
@@ -1238,6 +1188,22 @@
                 showAgentError(error);
             }
         }
+
+        // The home screen is the /home page in an iframe. Its New Chat,
+        // New Agent and example buttons postMessage
+        // {taut: "chat"|"agent", prompt: "..."} up to this window; here we
+        // start the real chat or agent and drop the prompt into its composer.
+        window.addEventListener("message", (event) => {
+            if (event.origin !== window.location.origin) return;
+            const data = event.data;
+            if (!data || (data.taut !== "chat" && data.taut !== "agent")) return;
+            const prompt = typeof data.prompt === "string" ? data.prompt.trim() : "";
+            if (data.taut === "chat") {
+                startChatExample(prompt);
+            } else {
+                startAgentExample(prompt);
+            }
+        });
 
         // Bring-your-own-keys now lives on its own page behind the
         // Your Works dropdown: a user saves any number of OpenAI-
