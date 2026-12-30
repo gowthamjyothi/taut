@@ -152,18 +152,34 @@ button:hover{filter:brightness(1.12)}
  .g-s3{left:68px;top:182px}
  .g-msg{max-width:100%}
 }
+.switch{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-bottom:14px}
+.switch button{background:none;color:var(--mut);border:1px solid var(--line);border-radius:30px}
+.switch button.sel{background:#fff;color:#111}
+.g-nodes{width:min(100%,760px);gap:0}
+.g-hub{width:auto;height:auto;display:grid;grid-template-columns:repeat(4,76px);gap:10px}
+.g-hub>.g-node,.g-hub .g-sat{position:static;width:76px;height:76px;border-radius:18px}
+.h-steps{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.h-steps div{width:120px;padding:14px 8px;display:grid;justify-items:center;gap:8px;border:1px solid var(--line);border-radius:14px;background:#1b1b1b;font-size:13px;opacity:.25;transition:.4s}
+.h-steps div.on{opacity:1;border-color:#fff}
+.h-steps svg{width:34px;height:34px}
+.ex h2{margin-bottom:4px}
+.exgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.ex button{display:block;width:100%;border-radius:10px;margin:0 0 8px}
+@media(max-width:800px){.exgrid{grid-template-columns:1fr}.main{margin:8px}.tabs .plug,.model span{display:none}}
+@media(max-width:600px){.g-hub{grid-template-columns:repeat(2,60px);gap:8px}.g-hub>.g-node,.g-hub .g-sat{width:60px;height:60px;font-size:10px}.h-steps div{width:calc(50% - 8px)}}
 </style>
 </head>
 <body>
 <main class="home">
 <div class="intro">
 <h1><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M2 14Q12 6 22 14"/><circle cx="2" cy="14" r="1.8" fill="currentColor"/><circle cx="22" cy="14" r="1.8" fill="currentColor"/></svg>TAUT</h1>
-<p>TAUT is an AI chat and agent workspace. Ask the chat for live web info, send Gmail and manage Calendar and Tasks on your Google account, let agents build and deliver application files, and connect their work straight to GitHub — all from this one place.</p>
-<div class="cards"><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg><b>Live Info</b>Answers from the web, in chat.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg><b>Create Applications</b>Agents plan, build and hand you the files.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg><b>Git Connections</b>Send finished work to GitHub.</div><div><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><b>Google Apps</b>Gmail, Calendar and Tasks, from the same chat.</div></div>
+<p>One place to chat with live web info, build apps with agents, push them to GitHub and work with your Google apps.</p>
+<div class="cards"><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg><b>Live Info</b>Answers from the web, in chat.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg><b>Create Applications</b>Agents plan, build and hand you the files.</div><div><svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg><b>GitHub</b>Commit and push finished work.</div><div><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><b>Google Apps</b>Mail, Calendar, Tasks, Drive, Docs, Sheets and Slides.</div></div>
 <div class="acts"><button type="button" data-kind="chat">+ New Chat</button><button type="button" data-kind="agent">+ New Agent</button></div>
 </div>
 <p id="status" role="status"></p>
-<p class="note">Sample run of an agent building a site</p>
+<div class="switch" role="group" aria-label="Choose a sample run"><button type="button" class="sel" data-show="v-build">Build an app</button><button type="button" data-show="v-google">Google apps</button><button type="button" data-show="v-git">GitHub</button></div>
+<div id="v-build"><p class="note">Sample run of an agent building a site</p>
 <section class="player" id="player" aria-label="Demo of TAUT completing a task">
 <div class="main">
 <div class="tabs" role="group" aria-label="Demo views"><button type="button" id="title" data-tab="pc">New chat</button><button type="button" data-tab="pb">Browser</button><button type="button" data-tab="pf">Files</button><button type="button" class="plug" tabindex="-1">+ plugin</button></div>
@@ -188,8 +204,9 @@ button:hover{filter:brightness(1.12)}
 <div id="side" class="hide"></div>
 <div class="ctl"><button type="button" id="play">Play</button><input id="seek" type="range" min="0" max="46" step="0.1" value="0" aria-label="Seek"><span id="time">0:00 / 0:46</span></div>
 </section>
-<p class="note g-note">Sample run of TAUT with Google: Gmail and Calendar from one chat</p>
-<section class="player" id="gplayer" aria-label="Demo of TAUT with Google: Gmail, Calendar and Tasks">
+</div>
+<div id="v-google" hidden><p class="note">Sample run: one prompt, Gmail and Calendar</p>
+<section class="player" id="gplayer" aria-label="Demo of TAUT with Google apps">
 <div class="g-stage">
 <div class="g-link" id="g-link">
 <div class="g-nodes" id="g-nodes">
@@ -213,7 +230,7 @@ button:hover{filter:brightness(1.12)}
 </svg>
 </div>
 <!-- Gmail Icon -->
-<div class="g-sat g-s1" id="g-a1">
+<div class="g-sat" id="g-a1">
 <svg viewBox="0 0 48 48" aria-hidden="true">
 <path fill="#4285F4" d="M6 14v24c0 1.66 1.34 3 3 3h5V22.5L6 14z"/>
 <path fill="#34A853" d="M42 14v24c0 1.66-1.34 3-3 3h-5V22.5L42 14z"/>
@@ -224,7 +241,7 @@ button:hover{filter:brightness(1.12)}
 <span>Gmail</span>
 </div>
 <!-- Google Calendar Icon -->
-<div class="g-sat g-s2" id="g-a2">
+<div class="g-sat" id="g-a2">
 <svg viewBox="0 0 48 48" aria-hidden="true">
 <rect x="6" y="6" width="36" height="36" rx="5" fill="#4285F4"/>
 <rect x="13" y="13" width="22" height="22" rx="2" fill="#fff"/>
@@ -236,7 +253,7 @@ button:hover{filter:brightness(1.12)}
 <span>Calendar</span>
 </div>
 <!-- Google Tasks Icon -->
-<div class="g-sat g-s3" id="g-a3">
+<div class="g-sat" id="g-a3">
 <svg viewBox="0 0 48 48" aria-hidden="true">
 <circle cx="24" cy="24" r="19" fill="#4285F4"/>
 <path d="M15.5 24.5 21 30l13-13" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -244,6 +261,11 @@ button:hover{filter:brightness(1.12)}
 </svg>
 <span>Tasks</span>
 </div>
+<div class="g-sat" id="g-a4"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13a3 3 0 0 1 3-3h11l5 5h16a3 3 0 0 1 3 3v19a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/></svg><span>Drive</span></div>
+<div class="g-sat" id="g-a5"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5h18l9 9v29H11zM28 5v10h10M18 24h13M18 31h13M18 37h8"/></svg><span>Docs</span></div>
+<div class="g-sat" id="g-a6"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="8" width="34" height="32" rx="3"/><path d="M7 19h34M7 29h34M19 8v32"/></svg><span>Sheets</span></div>
+<div class="g-sat" id="g-a7"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="9" width="38" height="25" rx="3"/><path d="M24 34v9M16 43h16M19 16l11 6-11 6z"/></svg><span>Slides</span></div>
+
 </div>
 </div>
 <p id="g-state" role="status"></p>
@@ -261,10 +283,20 @@ button:hover{filter:brightness(1.12)}
 <input id="g-seek" type="range" min="0" max="24" step="0.1" value="0" aria-label="Seek">
 </div>
 </section>
-<div class="ex"><h2>Try an example</h2>
+</div>
+<div id="v-git" hidden><p class="note">Sample run: sending a finished project to GitHub</p>
+<section class="player" id="hplayer" aria-label="Demo of TAUT pushing files to GitHub">
+<div class="g-stage"><div class="g-link">
+<div class="g-nodes" id="h-nodes"><div class="g-node"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 28Q24 12 44 28"/><circle cx="4" cy="28" r="3" fill="currentColor"/><circle cx="44" cy="28" r="3" fill="currentColor"/></svg><span>TAUT</span></div><div class="g-wire"><i id="h-fill"></i><b id="h-dot"></b></div><div class="g-node"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="14" cy="11" r="5"/><circle cx="14" cy="37" r="5"/><circle cx="34" cy="17" r="5"/><path d="M14 16v16M34 22c0 9-14 6-19 11"/></svg><span>GitHub</span></div></div>
+<div class="h-steps" id="h-steps"><div><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 39V9a4 4 0 0 1 4-4h24v30H14a4 4 0 0 0 0 8h24v-8"/><path d="M18 13h12M18 21h12"/></svg><span>Pick repository</span></div><div><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5h17l9 9v29H12zM28 5v10h10M19 28h12M25 22v12"/></svg><span>Add files</span></div><div><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="8"/><path d="M4 24h12M32 24h12"/></svg><span>Commit</span></div><div><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 40V10M12 22l12-12 12 12"/></svg><span>Push</span></div></div>
+<p id="h-state" role="status"></p>
+</div></div>
+<div class="ctl"><button type="button" id="h-play">Play</button><input id="h-seek" type="range" min="0" max="12" step="0.1" value="0" aria-label="Seek"></div>
+</section></div>
+<div class="ex"><h2>Try an example</h2><div class="exgrid"><div>
 <h3>Chats</h3><button type="button" data-kind="chat" data-prompt="Search the web for the latest AI news and summarize the top stories">Search the web for the latest AI news and summarize the top stories</button><button type="button" data-kind="chat" data-prompt="Build a small HTML contact form with styling and give me the files">Build a small HTML contact form with styling and give me the files</button><button type="button" data-kind="chat" data-prompt="Find live weather for Hyderabad and write a short report">Find live weather for Hyderabad and write a short report</button>
-<h3>Agents</h3><button type="button" data-kind="agent" data-prompt="Plan and build a simple portfolio website I can preview">Plan and build a simple portfolio website I can preview</button><button type="button" data-kind="agent" data-prompt="Create a small to-do app with HTML, CSS, and JavaScript">Create a small to-do app with HTML, CSS, and JavaScript</button>
-<h3>Google</h3><button type="button" data-kind="chat" data-prompt="Send an email to my friend seeking a new badminton racket for his birthday, and write it warmly">Send an email seeking a new badminton racket for a birthday</button><button type="button" data-kind="chat" data-prompt="Create a calendar event for my online exam tomorrow at 3 PM and give it a reminder">Create a calendar event for my online exam tomorrow at 3 PM</button><button type="button" data-kind="chat" data-prompt="Add a task to my Google Tasks list to practise badminton this weekend">Add a task to my Google Tasks list</button><button type="button" data-kind="chat" data-prompt="List my upcoming Google Calendar events and my open Google Tasks, then summarize my week">List my upcoming calendar events and open tasks</button></div>
+</div><div><h3>Agents</h3><button type="button" data-kind="agent" data-prompt="Plan and build a simple portfolio website I can preview">Plan and build a simple portfolio website I can preview</button><button type="button" data-kind="agent" data-prompt="Create a small to-do app with HTML, CSS, and JavaScript">Create a small to-do app with HTML, CSS, and JavaScript</button>
+</div><div><h3>Google and GitHub</h3><button type="button" data-kind="chat" data-prompt="Send an email to my friend seeking a new badminton racket for his birthday, and write it warmly">Send an email seeking a new badminton racket for a birthday</button><button type="button" data-kind="chat" data-prompt="Create a calendar event for my online exam tomorrow at 3 PM and give it a reminder">Create a calendar event for my online exam tomorrow at 3 PM</button><button type="button" data-kind="chat" data-prompt="Add a task to my Google Tasks list to practise badminton this weekend">Add a task to my Google Tasks list</button><button type="button" data-kind="chat" data-prompt="List my upcoming Google Calendar events and my open Google Tasks, then summarize my week">List my upcoming calendar events and open tasks</button><button type="button" data-kind="chat" data-prompt="Find my latest project report in Google Drive and summarize it">Find my latest project report in Google Drive and summarize it</button><button type="button" data-kind="chat" data-prompt="Write meeting notes in a new Google Doc">Write meeting notes in a new Google Doc</button><button type="button" data-kind="chat" data-prompt="Make a Google Sheet to track my monthly study hours">Make a Google Sheet to track my monthly study hours</button><button type="button" data-kind="chat" data-prompt="Create a 5-slide Google Slides deck about my project">Create a 5-slide Google Slides deck about my project</button><button type="button" data-kind="chat" data-prompt="Push my latest project files to a GitHub repository">Push my latest project files to a GitHub repository</button></div></div></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -346,27 +378,25 @@ document.addEventListener("visibilitychange",auto_);
 // the Gmail and creates the calendar event. Same playback shape as the
 // player above: Play button, seek bar, and auto-play only while visible.
 const GPROMPT="Send a mail to b•••@gmail.com seeking a new badminton racket for his birthday, and add a task to the calendar: I have an online exam tomorrow at 3 PM.";
-const GREPLY=`<p><b>Both went through this time:</b></p>
-<p>✅ Email sent to b•••@gmail.com, subject "Birthday Wish — A New Badminton Racket?"</p>
-<p>Note: it went out with the sign-off [Your Name] since I didn't have your name. Tell me and I'll send a short follow-up with the correct signature.</p>
-<p>✅ Calendar event created: "Online Exam", tomorrow 3:00–4:00 PM IST, location Online.</p>
-<p>Heads-up: my first attempt landed at 8:30 PM because the timezone wasn't attached, so there are two "Online Exam" entries. I don't have a delete tool, so please remove the 8:30 PM one manually.</p>`;
+const GREPLY=`<p><b>Done.</b></p>
+<p>✅ Email sent to b•••@gmail.com: "Birthday Wish — A New Badminton Racket?"</p>
+<p>✅ Calendar event created: "Online Exam", tomorrow 3:00–4:00 PM IST.</p>`;
 const GDUR=24;
 let gt=0,gplaying=false,glast=0,gkey="";
 function grender(){
- const inChat=gt>=6;
+ const inChat=gt>=6.5;
  $("g-link").hidden=inChat;
  $("g-chat").hidden=!inChat;
  const p=Math.min(1,Math.max(0,(gt-1)/2.5));
  $("g-fill").style.transform="scaleX("+p+")";
  $("g-dot").style.left="calc("+p*100+"% - 5px)";
  $("g-nodes").classList.toggle("g-on",p===1);
- [3.6,4.1,4.6].forEach((x,i)=>{
+ [3.6,3.9,4.2,4.5,4.8,5.1,5.4].forEach((x,i)=>{
   const e=$("g-a"+(i+1));
   e.style.opacity=gt>x?1:.2;
   e.style.transform=gt>x?"scale(1)":"scale(.8)";
  });
- $("g-state").textContent=p<1?"Connecting TAUT to Google…":"Connected. Gmail, Calendar and Tasks are ready.";
+ $("g-state").textContent=p<1?"Connecting TAUT to Google…":"Connected. Your Google apps are ready.";
  $("g-input").textContent=gt<12?GPROMPT.slice(0,Math.max(0,Math.floor((gt-6.5)/5*GPROMPT.length))):"";
  $("g-send").classList.toggle("g-press",gt>=11.7&&gt<12);
  const k=[12,13,16,18].filter(x=>gt>=x).length+"-"+(gt>=15.5)+(gt>=17.8);
@@ -404,6 +434,40 @@ let gheld=matchMedia("(prefers-reduced-motion:reduce)").matches,gvisible=false;
 function gauto(){if(!gheld&&gt<GDUR)gplay(gvisible&&!document.hidden)}
 new IntersectionObserver(e=>{gvisible=e[0].isIntersecting;gauto()},{threshold:.35}).observe($("gplayer"));
 document.addEventListener("visibilitychange",gauto);
+// GitHub sample run
+let ht=0,hplaying=false,hlast=0,hheld=matchMedia("(prefers-reduced-motion:reduce)").matches,hvisible=false;
+function hrender(){
+ const p=Math.min(1,Math.max(0,(ht-1)/2.5));
+ $("h-fill").style.transform="scaleX("+p+")";
+ $("h-dot").style.left="calc("+p*100+"% - 5px)";
+ $("h-nodes").classList.toggle("g-on",p===1);
+ [...$("h-steps").children].forEach((e,i)=>e.classList.toggle("on",ht>=4+i*1.8));
+ $("h-state").textContent=p<1?"Connecting TAUT to GitHub…":ht>=10.5?"Done. Your files are on GitHub.":"Connected. Sending your project…";
+ $("h-seek").value=ht;
+ $("h-play").textContent=hplaying?"Pause":ht>=12?"Replay":"Play";
+}
+function htick(now){
+ if(!hplaying)return;
+ ht=Math.min(12,ht+Math.min(.1,(now-hlast)/1000));hlast=now;
+ if(ht>=12)hplaying=false;
+ hrender();
+ if(hplaying)requestAnimationFrame(htick);
+}
+function hplay(on){
+ if(on&&ht>=12)ht=0;
+ const was=hplaying;hplaying=on;
+ if(on&&!was){hlast=performance.now();requestAnimationFrame(htick)}
+ hrender();
+}
+$("h-play").onclick=()=>{hheld=hplaying;hplay(!hplaying)};
+$("h-seek").oninput=e=>{ht=+e.target.value;hheld=true;hplay(false)};
+hrender();
+function hauto(){if(!hheld&&ht<12)hplay(hvisible&&!document.hidden)}
+new IntersectionObserver(e=>{hvisible=e.at(-1).isIntersecting;hauto()},{threshold:.35}).observe($("hplayer"));
+document.addEventListener("visibilitychange",hauto);
+document.querySelectorAll("[data-show]").forEach(b=>b.onclick=()=>{
+ document.querySelectorAll("[data-show]").forEach(x=>{x.classList.toggle("sel",x===b);$(x.dataset.show).hidden=x!==b});
+});
 // tell the TAUT app which button was clicked
 document.querySelectorAll("[data-kind]").forEach(b=>b.onclick=()=>{
  if(parent===window){$("status").textContent="Open this page inside TAUT to start a chat or agent.";return}
