@@ -51,7 +51,6 @@ home = (
     + html.escape(home_page, quote=True)
     + '"></iframe>'
 )
-google_chat = tag_body(source, 'id="chat-google-apps-panel"')
 google_agent = tag_body(source, 'id="agent-google-apps-panel"')
 browser_chat = tag_body(source, 'id="chat-browser-agent-panel"')
 
@@ -68,8 +67,8 @@ html = f"""<!doctype html>
 </head><body>
 <div class="harness">
   <section>{home}</section>
-  <h2>Chat window &rarr; Browser tab (browser agent + Google apps)</h2>
-  <section class="tool-window" style="display:flex">{browser_chat}{google_chat}</section>
+  <h2>Chat window &rarr; Browser tab (browser agent; the Google tools run in the main chat)</h2>
+  <section class="tool-window" style="display:flex">{browser_chat}</section>
   <h2>Agent window &rarr; Browser tab (Google apps)</h2>
   <section class="tool-window" style="display:flex">{google_agent}</section>
 </div>

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Static checks for the Browser-tab Google apps lane and the video-free
-home screen in frontend/index.html.
+"""Static checks for the Google tools placement and the home screen in
+frontend/index.html + frontend/home.html.
 
-The Google tools (Gmail, Tasks, Calendar) now live ONLY in the Browser
-tab of the chat and agent windows, driven by a dropdown of ready use
-cases; the main chat and the coding agent no longer carry them. The
-home screen advertises TAUT with SVG icon cards instead of looping
-videos. These greps fail loudly when a refactor silently drops any leg
-of that structure.
+The Google tools (Gmail, Tasks, Calendar) run in the MAIN chat as
+normal chat tools — there is NO separate Google panel in the chat
+window's Browser tab (that tab is browsers-only); the agent window
+keeps its Browser-tab Google apps lane. The home screen is the full
+/home page (cards + demo player) embedded in an iframe whose buttons
+postMessage the app. These greps fail loudly when a refactor silently
+drops any leg of that structure.
 
 Run from anywhere:
     python scripts/check_browser_google_front.py
@@ -18,7 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend" / "index.html"
-STYLES = ROOT / "frontend" / "css" / "styles.css"
+HOME = ROOT / "frontend" / "home.html"
 
 CHECKS = []
 
@@ -30,45 +31,72 @@ def check(name):
     return register
 
 
-# --- The video-free home screen -------------------------------------------
+# --- The home screen: the full /home page in an iframe ---------------------
 
 
-@check("home screen has no looping videos anymore")
-def _home_no_videos(source):
-    return "<video" not in source and "gemini_generated_video" not in source
-
-
-@check("home screen shows the three SVG icon cards")
-def _home_icon_cards(source):
+@check("the app shows the /home page in the home screen iframe")
+def _home_iframe(source):
     home = _tag_body(source, '<div class="home-screen" id="home-screen">')
-    for label in ("Live Info", "Create Applications", "Git Connections"):
-        if label not in home:
-            return False
-    return home.count("<svg") == 3 and 'class="card-label"' in home
+    return 'src="/home"' in home and 'id="home-frame"' in home
 
 
-@check("feature cards keep the hover lift styling")
-def _home_card_styles(_source):
-    css = STYLES.read_text(encoding="utf-8")
+@check("the app listens for the home page's button messages")
+def _home_listener(source):
     return (
-        ".feature-card:hover" in css
-        and "translateY(-3px)" in css
-        and ".feature-card svg" in css
+        'addEventListener("message"' in source
+        and 'data.taut !== "chat"' in source
+        and 'data.taut !== "agent"' in source
+        and "startChatExample" in source
+        and "startAgentExample" in source
     )
 
 
-# --- The Google apps lane in BOTH Browser tabs ------------------------------
+@check("the home page has no <video> elements")
+def _home_no_videos(_source):
+    home_page = HOME.read_text(encoding="utf-8")
+    return "<video" not in home_page and "gemini_generated_video" not in home_page
 
 
-@check("chat window Browser tab has the Google apps panel")
-def _chat_panel(source):
-    panel = _tag_body(source, 'id="chat-google-apps-panel"')
+@check("the home page shows the three SVG icon cards and the demo player")
+def _home_icon_cards(_source):
+    home_page = HOME.read_text(encoding="utf-8")
+    for label in ("Live Info", "Create Applications", "Git Connections"):
+        if label not in home_page:
+            return False
     return (
-        "Google apps" in panel
-        and 'id="chat-google-usecase"' in panel
-        and 'id="chat-google-agent-messages"' in panel
-        and 'id="chat-google-agent-input"' in panel
-        and 'sendChatGoogleAgentMessage()' in panel
+        home_page.count("<svg") == 3
+        and 'id="player"' in home_page
+        and 'class="cards"' in home_page
+    )
+
+
+@check("the home page buttons bridge to the app via postMessage")
+def _home_bridge(_source):
+    home_page = HOME.read_text(encoding="utf-8")
+    return (
+        "parent.postMessage({taut:b.dataset.kind" in home_page
+        and 'data-kind="chat"' in home_page
+        and 'data-kind="agent"' in home_page
+    )
+
+
+# --- Google tools: normal chat tools; the agent keeps its lane --------------
+
+
+@check("the chat window's Browser tab has NO separate Google apps panel")
+def _chat_panel_removed(source):
+    return (
+        "chat-google" not in source
+        and "ChatGoogleAgent" not in source
+        and "chat_google_agent" not in source
+    )
+
+
+@check("the main chat composer hints at the Gmail tool")
+def _chat_hint(source):
+    return (
+        "or send an email from your Gmail" in source
+        and 'id="user"' in source
     )
 
 
@@ -116,22 +144,12 @@ def _use_case_templates(source):
     )
 
 
-@check("the dropdown populates both selects")
+@check("the dropdown still populates the agent's select")
 def _populate_selects(source):
     in_populate = _function_body(source, "function populateGoogleUseCases")
     return (
         '.google-usecase-select' in in_populate
         and "optgroup" in in_populate
-    )
-
-
-@check("chat lane talks to /api/chat/{id}/google_agent")
-def _chat_endpoints(source):
-    in_load = _function_body(source, "async function loadChatGoogleAgentHistory")
-    in_run = _function_body(source, "async function runChatGoogleAgent")
-    return (
-        '"/api/chat/" + encodeURIComponent(chat_id) + "/google_agent"' in in_load
-        and '"/api/chat/" + encodeURIComponent(chat_id) + "/google_agent"' in in_run
     )
 
 
@@ -145,9 +163,9 @@ def _agent_endpoints(source):
     )
 
 
-@check("the lane streams the google_agent events")
+@check("the agent lane streams the google_agent events")
 def _streams_events(source):
-    in_run = _function_body(source, "async function runChatGoogleAgent")
+    in_run = _function_body(source, "async function runAgentGoogleAgent")
     return (
         '"google_agent_delta"' in in_run
         and '"google_agent_message"' in in_run
@@ -163,23 +181,20 @@ def _login_prompt(source):
     )
 
 
-@check("both Browser tabs load the Google lane history when opened")
+@check("the agent Browser tab loads its Google lane history when opened")
 def _history_hooks(source):
     in_chat = _function_body(source, "function openChatBrowser")
     in_agent = _function_body(source, "async function openAgentBrowser")
     return (
-        "loadChatGoogleAgentHistory(current_chat_id)" in in_chat
+        "loadChatGoogleAgentHistory" not in in_chat
         and "loadAgentGoogleAgentHistory(agent_id)" in in_agent
     )
 
 
-@check("closing a chat resets the Google lane")
+@check("closing a chat leaves no dangling Google lane state")
 def _close_reset(source):
     in_close = _function_body(source, "function close_chat(")
-    return (
-        "chat_google_agent_loaded_chat = null" in in_close
-        and '"chat-google-agent-messages"' in in_close
-    )
+    return "chat_google_agent_loaded_chat" not in in_close
 
 
 # --- Logout ------------------------------------------------------------------

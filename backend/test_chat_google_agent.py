@@ -1,18 +1,17 @@
-"""Tests for the Browser tab's Google apps lane.
+"""Tests for the Google tools (Gmail, Tasks, Calendar) in TAUT.
 
-The Gmail / Tasks / Calendar tools no longer run in the main chat or the
-coding agent: they live ONLY in the Browser tab's Google apps lane
-(/api/chat/{chat_id}/google_agent and /api/agents/{agent_id}/google_agent),
-running the Gmail MCP server's own toolset through GoogleClient, gated on
-a Google login. This file covers:
+The Gmail MCP server's own toolset runs as NORMAL chat tools in the
+main chat (/chat via app.server._chat_stream) and as the agent window's
+Browser-tab lane (/api/agents/{agent_id}/google_agent), gated on a
+Google login with a stored connection. This file covers:
 
-- The lane's executor: every Gmail MCP tool dispatches to the client,
+- The toolset executor: every Gmail MCP tool dispatches to the client,
   and failures come back as clean error payloads.
 - The dropdown use cases: every tool the Gmail MCP server exposes is
   reachable through a use case, and every use case maps to a real tool.
-- The manager lane: the tool loop saves history, emits the lane's SSE
-  events, and enforces one run per chat.
-- The routes: auth, the Login-with-Google gate, ownership, dispatch.
+- The shared manager lane: the tool loop saves history and emits the
+  lane's SSE events.
+- The agent route: auth, the Google-connection gate, dispatch.
 - The logout endpoint: session, browser sessions, and the Google
   connection all clear.
 - The daemon's clear_session action: tabs closed, cookies wiped.
@@ -244,10 +243,10 @@ class UseCaseTests(unittest.TestCase):
         self.assertIn("medium", prompt)
 
 
-# --- The manager lane -------------------------------------------------------
+# --- The shared manager lane (agent window's Browser tab) --------------------
 
 
-class RunChatGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
+class RunGoogleLaneTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_loop_saves_history_and_emits_events(self):
         saved = []
         events = []
@@ -262,8 +261,7 @@ class RunChatGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "agents.chat_google_agent.GoogleError", GoogleError
         ):
-            result = await manager.run_chat_google_agent(
-                CHAT_ID,
+            result = await manager._run_google_lane(
                 EMAIL,
                 "find the invoice email",
                 "medium",
@@ -330,8 +328,8 @@ class RunChatGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
         saved = []
         llm = FakeLLM([FakeStream([_content_chunk("All done.")])])
         manager = AgentManager(None, llm)
-        result = await manager.run_chat_google_agent(
-            CHAT_ID, EMAIL, "hi", "low",
+        result = await manager._run_google_lane(
+            EMAIL, "hi", "low",
             google_client=FakeGoogleClient(),
             save_history=saved.append,
         )
@@ -343,8 +341,8 @@ class RunChatGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
         llm = FakeLLM([FakeStream([])])
         manager = AgentManager(None, llm)
         with self.assertRaises(AgentWorkflowError):
-            await manager.run_chat_google_agent(
-                CHAT_ID, EMAIL, "hi", "low",
+            await manager._run_google_lane(
+                EMAIL, "hi", "low",
                 google_client=FakeGoogleClient(),
             )
 
@@ -355,57 +353,12 @@ class RunChatGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
         def broken_load():
             raise RuntimeError("supabase hiccup")
 
-        result = await manager.run_chat_google_agent(
-            CHAT_ID, EMAIL, "hi", "low",
+        result = await manager._run_google_lane(
+            EMAIL, "hi", "low",
             google_client=FakeGoogleClient(),
             load_history=broken_load,
         )
         self.assertEqual(result, {"content": "Answer."})
-
-    async def test_second_run_for_same_chat_is_rejected_while_running(self):
-        release = asyncio.Event()
-
-        class BlockingStream:
-            """Never yields until the test releases it: the first run
-            stays inside its LLM stream while the second checks."""
-
-            def __init__(self, after):
-                self._after = after
-
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                if self._after:
-                    chunks, self._after = self._after, []
-                    return chunks.pop(0)
-                await release.wait()
-                raise StopAsyncIteration
-
-        llm = FakeLLM([
-            BlockingStream([_content_chunk("first answer.")]),
-            BlockingStream([]),
-        ])
-        manager = AgentManager(None, llm)
-
-        async def _run_first():
-            await manager.run_chat_google_agent(
-                CHAT_ID, EMAIL, "one", "low",
-                google_client=FakeGoogleClient(),
-            )
-
-        task = asyncio.ensure_future(_run_first())
-        await asyncio.sleep(0)
-        try:
-            with self.assertRaises(AgentWorkflowError):
-                await manager.run_chat_google_agent(
-                    CHAT_ID, EMAIL, "two", "low",
-                    google_client=FakeGoogleClient(),
-                )
-        finally:
-            release.set()
-            await task
-
 
 class RunAgentGoogleAgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_saves_conversation_with_the_agent_state(self):
@@ -548,108 +501,6 @@ GOOGLE_ENV = {
 }
 
 
-class ChatGoogleRouteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_requires_authentication(self):
-        from app.server import BrowserAgentRequest
-
-        req = BrowserAgentRequest(user_prompt="hello", effort="low")
-        with self.assertRaises(server_module.HTTPException) as raised:
-            await server_module.run_chat_google_agent(CHAT_ID, req, _fake_request())
-        self.assertEqual(raised.exception.status_code, 401)
-
-    async def test_github_login_is_asked_to_log_in_with_google(self):
-        # The loophole this guards: a GitHub session (even one whose
-        # email HAS a stored Google connection) must not reach the
-        # Gmail / Tasks / Calendar lane.
-        from app.server import BrowserAgentRequest
-
-        request = _fake_request({"email": EMAIL, "provider": "github"})
-        req = BrowserAgentRequest(user_prompt="hello", effort="low")
-        with (
-            patch.dict("os.environ", GOOGLE_ENV, clear=False),
-            patch.object(server_module, "sup", _fake_sup(
-                _FakeChatTable(rows=_chat_row()),
-                _FakeGoogleTable(rows=[{"email": EMAIL, "refresh_token": "rt"}]),
-            )),
-        ):
-            with self.assertRaises(server_module.HTTPException) as raised:
-                await server_module.run_chat_google_agent(CHAT_ID, req, request)
-        self.assertEqual(raised.exception.status_code, 400)
-        self.assertIn("Login with Google", str(raised.exception.detail))
-
-    async def test_google_login_without_a_row_is_asked_to_log_in(self):
-        from app.server import BrowserAgentRequest
-
-        request = _fake_request({"email": EMAIL, "provider": "google"})
-        req = BrowserAgentRequest(user_prompt="hello", effort="low")
-        with (
-            patch.dict("os.environ", GOOGLE_ENV, clear=False),
-            patch.object(server_module, "sup", _fake_sup(
-                _FakeChatTable(rows=_chat_row()),
-                _FakeGoogleTable(rows=[]),
-            )),
-        ):
-            with self.assertRaises(server_module.HTTPException) as raised:
-                await server_module.run_chat_google_agent(CHAT_ID, req, request)
-        self.assertEqual(raised.exception.status_code, 400)
-
-    async def test_unknown_chat_is_404(self):
-        from app.server import BrowserAgentRequest
-
-        request = _fake_request({"email": EMAIL, "provider": "google"})
-        req = BrowserAgentRequest(user_prompt="hello", effort="low")
-        with (
-            patch.dict("os.environ", GOOGLE_ENV, clear=False),
-            patch.object(server_module, "sup", _fake_sup(
-                _FakeChatTable(rows=[]), _FakeGoogleTable(rows=[]),
-            )),
-        ):
-            with self.assertRaises(server_module.HTTPException) as raised:
-                await server_module.run_chat_google_agent(CHAT_ID, req, request)
-        self.assertEqual(raised.exception.status_code, 404)
-
-    async def test_connected_google_login_dispatches_to_the_lane(self):
-        from app.server import BrowserAgentRequest
-
-        request = _fake_request({"email": EMAIL, "provider": "google"})
-        req = BrowserAgentRequest(user_prompt="hello", effort="low")
-        run_mock = AsyncMock(return_value={"content": "done"})
-        manager = SimpleNamespace(run_chat_google_agent=run_mock)
-        server_module._GOOGLE_CLIENTS.clear()
-        try:
-            with (
-                patch.dict("os.environ", GOOGLE_ENV, clear=False),
-                patch.object(server_module, "sup", _fake_sup(
-                    _FakeChatTable(rows=_chat_row()),
-                    _FakeGoogleTable(
-                        rows=[{"email": EMAIL, "refresh_token": "rt"}]
-                    ),
-                )),
-                patch.object(
-                    server_module, "_user_llm_lane",
-                    return_value=(None, manager),
-                ),
-            ):
-                response = await server_module.run_chat_google_agent(
-                    CHAT_ID, req, request
-                )
-                # Consume the SSE body so the lane actually runs; a
-                # mocked lane emits no events, only its completion.
-                body = "".join(
-                    [part async for part in response.body_iterator]
-                )
-            self.assertEqual(body, "")
-            run_mock.assert_awaited_once()
-            call = run_mock.await_args
-            # The lane receives the resolved Google connection.
-            self.assertIsNotNone(call.args[4])
-            self.assertEqual(call.args[0], CHAT_ID)
-            self.assertEqual(call.args[1], EMAIL)
-            self.assertEqual(call.args[2], "hello")
-        finally:
-            server_module._GOOGLE_CLIENTS.clear()
-
-
 class AgentGoogleRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_requires_authentication(self):
         from app.server import BrowserAgentRequest
@@ -678,6 +529,27 @@ class AgentGoogleRouteTests(unittest.IsolatedAsyncioTestCase):
                 await server_module.run_agent_google_agent(AGENT_ID, req, request)
         self.assertEqual(raised.exception.status_code, 400)
         self.assertIn("Login with Google", str(raised.exception.detail))
+
+    async def test_google_login_without_stored_connection_names_the_problem(self):
+        # The user logged in with Google but no refresh token is stored:
+        # the detail must explain THAT (missing table / failed save), not
+        # send them around the same login loop again.
+        from app.server import BrowserAgentRequest
+
+        request = _fake_request({"email": EMAIL, "provider": "google"})
+        req = BrowserAgentRequest(user_prompt="hello", effort="low")
+        with (
+            patch.dict("os.environ", GOOGLE_ENV, clear=False),
+            patch.object(server_module, "sup", _fake_sup(
+                _FakeChatTable(rows=_chat_row()),
+                _FakeGoogleTable(rows=[]),
+            )),
+        ):
+            with self.assertRaises(server_module.HTTPException) as raised:
+                await server_module.run_agent_google_agent(AGENT_ID, req, request)
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertIn("could not load a usable Google connection", str(raised.exception.detail))
+        self.assertNotIn("Login with Google first", str(raised.exception.detail))
 
     async def test_connected_login_dispatches(self):
         from app.server import BrowserAgentRequest

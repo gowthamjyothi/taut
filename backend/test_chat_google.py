@@ -561,9 +561,11 @@ class _FakeGoogleClient:
 
 
 class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
-    """The main chat runs ONLY the web and file tools now: the Google
-    tools (Gmail, Tasks, Calendar) moved to the Browser tab's Google
-    apps lane, so no login state — connected or not — adds them here."""
+    """The Google tools (Gmail, Tasks, Calendar) are NORMAL chat tools in
+    the main chat: offered exactly when the session signed in with
+    Google AND a usable connection is stored. Every other login state
+    keeps the plain toolset and gets the honest fallback line in the
+    system prompt instead of a raw error."""
 
     async def _run_chat(self, llm, chat_table, google_table, provider="google"):
         from app.server import ChatRequest
@@ -583,44 +585,9 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
             )
         return _sse_events(body)
 
-    async def test_main_chat_has_no_google_tools_without_configuration(self):
-        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
-        chat_table = FakeChatTable(rows=_chat_row())
-        google_table = FakeGoogleTable(
-            rows=[{"email": EMAIL, "refresh_token": "rt"}]
-        )
-
-        with patch.dict(
-            "os.environ", {"google_client_id": "", "google_client_secret": ""},
-            clear=False,
-        ):
-            events = await self._run_chat(llm, chat_table, google_table)
-
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
-        self.assertEqual(
-            llm.requests[0]["messages"][0]["content"],
-            server_module.CHAT_SYSTEM_PROMPT,
-        )
-        self.assertEqual([event["type"] for event in events], ["delta", "complete"])
-
-    async def test_main_chat_has_no_google_tools_without_login(self):
-        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
-        chat_table = FakeChatTable(rows=_chat_row())
-        google_table = FakeGoogleTable(rows=[])  # user never logged in
-
-        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
-        with patch.dict("os.environ", env, clear=False):
-            events = await self._run_chat(llm, chat_table, google_table)
-
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
-        self.assertEqual([event["type"] for event in events], ["delta", "complete"])
-
-    async def test_connected_google_login_still_gets_no_main_chat_tools(self):
-        # The loophole the Browser-tab move closes: a fully connected
-        # Google account used to pull the gmail_/tasks_/calendar_ tools
-        # into the MAIN chat. Now the main chat keeps its plain toolset
-        # regardless — those tools live only in the Browser tab's
-        # Google apps lane (/api/chat/{id}/google_agent).
+    async def test_connected_google_login_gets_the_chat_tools(self):
+        # The user asked in the MAIN chat; the model calls gmail_search
+        # as a normal tool and the result feeds the next round.
         llm = FakeChatLLM([
             FakeStream([_tool_call_chunk(
                 "call-1", "gmail_search", '{"query": "invoice"}',
@@ -637,15 +604,66 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         ):
             events = await self._run_chat(llm, chat_table, google_table)
 
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
+        system_prompt = llm.requests[0]["messages"][0]["content"]
+        self.assertTrue(system_prompt.startswith(server_module.CHAT_SYSTEM_PROMPT))
+        self.assertIn("gmail_send", system_prompt)
+        # The tool call ran through the Google client and its result
+        # reached the model on the next round.
+        tool_messages = [
+            message
+            for message in llm.requests[1]["messages"]
+            if message.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertIn("Invoice 42", tool_messages[0]["content"])
+        # The status line shown while the tool runs.
+        statuses = [event["text"] for event in events if event["type"] == "status"]
+        self.assertIn("Searching your Gmail...", statuses)
+        self.assertEqual(events[-1]["type"], "complete")
+
+    async def test_not_configured_keeps_plain_tools_and_says_why(self):
+        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(
+            rows=[{"email": EMAIL, "refresh_token": "rt"}]
+        )
+
+        with patch.dict(
+            "os.environ", {"google_client_id": "", "google_client_secret": ""},
+            clear=False,
+        ):
+            await self._run_chat(llm, chat_table, google_table)
+
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
-            server_module.CHAT_SYSTEM_PROMPT,
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_SAVED,
         )
-        # gmail_search is not an offered tool, so the call is not a tool
-        # round: the model's message is answered directly.
-        self.assertTrue(events)
-        self.assertEqual(events[-1]["type"], "complete")
+
+    async def test_google_login_without_stored_connection_gets_fallback(self):
+        # The user DID log in with Google, but no refresh token is stored
+        # (the table is missing or the save failed): the chat must say
+        # THAT, not tell them to log in with Google again.
+        llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(rows=[])
+
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with patch.dict("os.environ", env, clear=False):
+            events = await self._run_chat(llm, chat_table, google_table)
+
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["messages"][0]["content"],
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_SAVED,
+        )
+        self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
     async def test_github_login_never_gets_google_tools(self):
         # The loophole this guards: the user's email HAS a connected
@@ -669,7 +687,8 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
-            server_module.CHAT_SYSTEM_PROMPT,
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN,
         )
         self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
@@ -690,6 +709,11 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
             await self._run_chat(llm, chat_table, google_table, provider=None)
 
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["messages"][0]["content"],
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN,
+        )
 
     async def test_connected_row_for_another_email_is_invisible(self):
         # The stored connection is per email: another account's row
@@ -706,24 +730,37 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
 
-    async def test_run_chat_tool_has_no_google_tools(self):
-        # The Google tool names are gone from the main chat's executor:
-        # they live in the Browser tab lane's own executor now.
+    async def test_run_chat_tool_still_rejects_google_names(self):
+        # The Google tools are dispatched in _chat_stream before this
+        # executor; a stray google name still fails loudly here.
         with self.assertRaises(ValueError) as raised:
             await server_module.run_chat_tool(
                 CHAT_ID, "gmail_search", {"query": "invoice"}
             )
         self.assertIn("Unknown chat tool", str(raised.exception))
 
-    def test_status_text_has_no_google_lines(self):
-        from agents.chat_google_agent import CHAT_GOOGLE_TOOL_NAMES
+    def test_status_text_covers_the_google_tools(self):
+        self.assertEqual(
+            server_module.chat_tool_status("gmail_send"),
+            "Sending the email...",
+        )
+        self.assertEqual(
+            server_module.chat_tool_status("tasks_list"),
+            "Listing your Google Tasks...",
+        )
+        # The web tools keep their own lines.
+        self.assertEqual(
+            server_module.chat_tool_status("web_search"), "Searching the web..."
+        )
 
-        for tool in CHAT_GOOGLE_TOOL_NAMES:
-            # The chat's generic fallback, not a Google-specific line:
-            # the main chat never runs these tools.
-            self.assertEqual(
-                server_module.chat_tool_status(tool), "Using the web..."
-            )
+    def test_google_gate_detail_names_the_real_reason(self):
+        # A Google login that could not be stored must not be told to
+        # log in with Google again — the detail names the real problem.
+        github = server_module.google_gate_detail("github")
+        self.assertIn("Login with Google first", github)
+        google = server_module.google_gate_detail("google")
+        self.assertIn("could not load a usable Google connection", google)
+        self.assertIn("taut_google_accounts", google)
 
 
 # --- OAuth endpoint tests ---------------------------------------------------

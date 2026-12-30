@@ -46,6 +46,12 @@ from agents.manager import (
 )
 from agents.browser_service import BrowserServiceError, browser_service
 from agents.context import AGENT_CONTEXT_WINDOW_TOKENS
+from agents.chat_google_agent import (
+    CHAT_GOOGLE_TOOLS,
+    CHAT_GOOGLE_TOOL_NAMES,
+    execute_chat_google_tool,
+    google_tool_status,
+)
 from agents.login_context import set_login_context
 from agents.storage import WorkspaceStorageError
 from app import github_app
@@ -355,6 +361,54 @@ CHAT_SYSTEM_PROMPT = (
     "answer the user normally, weaving in what you found."
 )
 
+# The Google section appended to CHAT_SYSTEM_PROMPT: the real tools for
+# a connected Google login, or the honest fallback line for everyone
+# else (the model then explains HOW to get the tools instead of failing
+# with a raw error).
+CHAT_GOOGLE_PROMPT_CONNECTED = (
+    " You also work on the user's connected Google account through the "
+    "Google tools: gmail_search searches their Gmail, gmail_read reads "
+    "one message, gmail_send sends an email, gmail_reply replies in a "
+    "thread, tasks_list lists Google Tasks, tasks_create creates one, "
+    "tasks_complete completes one, calendar_list_events lists upcoming "
+    "events, and calendar_create_event creates an event. For Google "
+    "requests: obey immediately — when the user asks you to send an "
+    "email or create a task or event, call the tool NOW with the details "
+    "they gave, never describe what you would do instead of doing it. Do "
+    "exactly what was asked and nothing more, then confirm in one short "
+    "line. Never invent Gmail message ids or Task ids: search or list "
+    "first and use a real id, and when a detail is genuinely missing (for "
+    "example the recipient of an email) ask one short question instead "
+    "of guessing."
+)
+CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN = (
+    " You do not have Google tools in this chat: when the user asks for "
+    "Gmail, Google Tasks, or Google Calendar actions, tell them to log "
+    "out and log in with Google from the TAUT login page to enable those "
+    "tools, and help with whatever can be done without them."
+)
+CHAT_GOOGLE_PROMPT_NOT_SAVED = (
+    " You do not have Google tools in this chat even though the user is "
+    "signed in with Google: TAUT could not load their stored Google "
+    "connection (no refresh token — most often the taut_google_accounts "
+    "table is missing or blocked in Supabase). When they ask for Gmail, "
+    "Tasks, or Calendar actions, tell them the administrator needs to "
+    "create the taut_google_accounts table (see the README) and that "
+    "they must then log out and log in with Google again."
+)
+
+
+def chat_google_prompt_section(login_provider, google_client) -> str:
+    """The Google line for the main chat's system prompt: the tools when
+    a Google client was resolved, otherwise the fallback that matches
+    how this session signed in."""
+    if google_client is not None:
+        return CHAT_GOOGLE_PROMPT_CONNECTED
+    if login_provider == "google":
+        return CHAT_GOOGLE_PROMPT_NOT_SAVED
+    return CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN
+
+
 CHAT_WEB_TOOLS = [
     {
         "type": "function",
@@ -463,12 +517,12 @@ CHAT_FILE_TOOLS = [
 CHAT_FILE_TOOL_NAMES = {"create_file", "edit_file", "patch_file"}
 CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS
 
-# --- Google (Gmail, Tasks, Calendar) in the Browser tab only --------------
+# --- Google (Gmail, Tasks, Calendar) as normal chat tools ------------------
 #
-# The Google tools no longer run in the main chat or the coding agent:
-# they live in the Browser tab's Google apps lane (the Gmail MCP
-# server's own toolset — see agents/chat_google_agent.py), offered only
-# to users who logged in with Google (a stored refresh token).
+# The Google tools run in the MAIN chat as normal chat tools (see
+# _chat_stream): same toolset the Gmail MCP server exposes, offered only
+# to users who logged in with Google (a stored refresh token). The agent
+# window keeps its Browser-tab lane (manager.run_agent_google_agent).
 
 # One GoogleClient per signed-in email, cached so the short-lived access
 # token survives across requests instead of a fresh refresh on
@@ -747,8 +801,9 @@ async def run_chat_tool(
 ):
     """Run one chat tool call; raises ValueError for unknown tools.
 
-    Only the web and file tools run here: the Google tools moved to the
-    Browser tab's Google apps lane (agents.chat_google_agent).
+    The web and file tools run here; the Google tools (Gmail, Tasks,
+    Calendar) are dispatched earlier, through the chat Google toolset
+    (agents.chat_google_agent.execute_chat_google_tool).
     """
     if name == "web_search":
         from taut_mcp.server.tools.web import search_web
@@ -774,6 +829,8 @@ async def run_chat_tool(
 
 
 def chat_tool_status(name: str) -> str:
+    if name in CHAT_GOOGLE_TOOL_NAMES:
+        return google_tool_status(name)
     if name == "web_search":
         return "Searching the web..."
     if name == "web_read":
@@ -1050,14 +1107,16 @@ def token_count(request: Request):
     return {"token_count": token_total}
 
 
-async def _chat_stream(req, email, client, byok=False, login_provider=None):
+async def _chat_stream(
+    req, email, client, byok=False, login_provider=None, google_client=None
+):
     """The shared chat stream behind /chat: one system prompt, one tool
     loop, one saved history — whichever LLM client the caller resolved
     (TAUT's own or the user's saved BYOK pool) serves the completions.
 
-    The main chat runs only the web and file tools; the Google tools
-    (Gmail, Tasks, Calendar) live in the Browser tab's Google apps lane
-    instead, so login_provider is accepted for callers but unused here.
+    The main chat runs the web and file tools for everyone and adds the
+    Google tools (Gmail, Tasks, Calendar) as normal chat tools when the
+    caller resolved a Google client for this Google-login session.
     """
     chat_result = (
         sup.table("taut_chats")
@@ -1076,8 +1135,12 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
     # or file tools when it wants them, otherwise just answer normally.
     # It is injected fresh on every request and the persistence filter
     # below keeps it out of the saved chat history.
-    tools = CHAT_TOOLS
-    system_prompt = CHAT_SYSTEM_PROMPT
+    tools = CHAT_TOOLS + (
+        CHAT_GOOGLE_TOOLS if google_client is not None else []
+    )
+    system_prompt = CHAT_SYSTEM_PROMPT + chat_google_prompt_section(
+        login_provider, google_client
+    )
     messages = [
         {"role": "system", "content": system_prompt},
         *chat_messages_from_row(chat_row),
@@ -1145,9 +1208,14 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
                         arguments = json.loads(call["function"]["arguments"])
                         if not isinstance(arguments, dict):
                             raise ValueError("Tool arguments must be a JSON object")
-                        result = await run_chat_tool(
-                            req.chat_id, name, arguments,
-                        )
+                        if name in CHAT_GOOGLE_TOOL_NAMES:
+                            result = await execute_chat_google_tool(
+                                name, arguments, google_client
+                            )
+                        else:
+                            result = await run_chat_tool(
+                                req.chat_id, name, arguments,
+                            )
                     except Exception as exc:
                         result = {"error": str(exc) or "The tool failed"}
                     messages.append({
@@ -1258,9 +1326,15 @@ async def get_response(req: ChatRequest, request: Request):
     # Saved BYOK providers run the chat on the user's own load-balanced
     # pool; without them TAUT's own configured key does.
     client, _manager = _user_llm_lane(email)
+    login_provider = request.session.get("provider")
+    # Google tools join the main chat as normal tools for Google logins
+    # with a stored connection; everyone else gets the graceful
+    # fallback line in the system prompt.
+    google_client = _google_client_for(email, login_provider)
     return await _chat_stream(
         req, email, client, byok=client is not llm,
-        login_provider=request.session.get("provider"),
+        login_provider=login_provider,
+        google_client=google_client,
     )
 
 @app.post("/api/create_chat")
@@ -1451,14 +1525,6 @@ def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
     _save_chat_lane_history(chat_id, email, "browser", conversation)
 
 
-def _load_chat_google_history(chat_id: str, email: str) -> list[dict]:
-    return _load_chat_lane_history(chat_id, email, "google")
-
-
-def _save_chat_google_history(chat_id: str, email: str, conversation: list):
-    _save_chat_lane_history(chat_id, email, "google", conversation)
-
-
 @app.get("/api/chat/{chat_id}/browser_agent")
 def get_chat_browser_agent(chat_id: str, request: Request):
     """The saved browser agent conversation for this chat's Browser tab."""
@@ -1507,67 +1573,27 @@ async def run_chat_browser_agent(
     )
 
 
-# --- Chat window Google apps agent (Browser tab) ---------------------------
-# The Gmail / Tasks / Calendar capability of the chat window's Browser
-# tab: the main chat and the coding agent no longer offer these tools
-# — this lane runs the Gmail MCP server's own toolset, only for users
-# who logged in with Google.
-
-GOOGLE_LOGIN_REQUIRED_DETAIL = (
-    "Login with Google first: the Google apps (Gmail, Tasks, Calendar) "
-    "run on your connected Google account. Log out and sign in with "
-    "Google, then try again."
-)
+# --- The Google tools gate -------------------------------------------------
+# The Google tools (Gmail, Tasks, Calendar) run in the MAIN chat as
+# normal chat tools for Google logins with a stored connection; the
+# agent window keeps its Browser-tab lane. When a session without a
+# usable connection reaches that lane, this names the honest reason
+# instead of telling a Google-signed-in user to log in with Google.
 
 
-@app.get("/api/chat/{chat_id}/google_agent")
-def get_chat_google_agent(chat_id: str, request: Request):
-    """The saved Google apps conversation for this chat's Browser tab."""
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not _chat_owned_by(chat_id, email):
-        raise HTTPException(status_code=404, detail="Chat not found")
-    return {"messages": _load_chat_google_history(chat_id, email)}
-
-
-@app.post("/api/chat/{chat_id}/google_agent")
-async def run_chat_google_agent(
-    chat_id: str, req: BrowserAgentRequest, request: Request
-):
-    """Run the chat window's Google apps agent (Browser tab).
-
-    A separate LLM lane from the main chat: it carries only the Gmail /
-    Tasks / Calendar tools wired to the signed-in user's Google account,
-    so an email request never opens Gmail in the browser. The exchange
-    is saved to taut_chats under the same chat uuid with role='google'.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.user_prompt.strip():
-        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
-    if not _chat_owned_by(chat_id, email):
-        raise HTTPException(status_code=404, detail="Chat not found")
-    google_client = _google_client_for(
-        email, request.session.get("provider")
-    )
-    if google_client is None:
-        raise HTTPException(status_code=400, detail=GOOGLE_LOGIN_REQUIRED_DETAIL)
-    _client, manager = _user_llm_lane(email)
-    return agent_event_stream(
-        lambda emit_event: manager.run_chat_google_agent(
-            chat_id,
-            email,
-            req.user_prompt.strip(),
-            req.effort,
-            google_client,
-            on_event=emit_event,
-            load_history=lambda: _load_chat_google_history(chat_id, email),
-            save_history=lambda conversation: _save_chat_google_history(
-                chat_id, email, conversation
-            ),
+def google_gate_detail(login_provider) -> str:
+    if login_provider != "google":
+        return (
+            "Login with Google first: the Google apps (Gmail, Tasks, "
+            "Calendar) run on your connected Google account. Log out and "
+            "sign in with Google, then try again."
         )
+    return (
+        "Your Google login worked, but TAUT could not load a usable "
+        "Google connection for your account: no refresh token is stored "
+        "(most often the taut_google_accounts table is missing or blocked "
+        "in Supabase). Create the table as the README describes, then log "
+        "out and sign in with Google again."
     )
 
 
@@ -2088,7 +2114,10 @@ async def run_agent_google_agent(
         email, request.session.get("provider")
     )
     if google_client is None:
-        raise HTTPException(status_code=400, detail=GOOGLE_LOGIN_REQUIRED_DETAIL)
+        raise HTTPException(
+            status_code=400,
+            detail=google_gate_detail(request.session.get("provider")),
+        )
     _client, manager = _user_llm_lane(email)
     return agent_event_stream(
         lambda emit_event: manager.run_agent_google_agent(

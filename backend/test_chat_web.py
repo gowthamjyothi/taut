@@ -190,11 +190,17 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self._run_chat(llm, table)
 
-        # The system prompt leads every request round...
+        # The system prompt leads every request round (the Google
+        # fallback section rides along for sessions without a Google
+        # login)...
+        expected_prompt = (
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN
+        )
         for request in llm.requests:
             self.assertEqual(request["messages"][0], {
                 "role": "system",
-                "content": server_module.CHAT_SYSTEM_PROMPT,
+                "content": expected_prompt,
             })
         # ...followed by the loaded history and the new user prompt.
         # (messages is one mutated list shared by every round, so check

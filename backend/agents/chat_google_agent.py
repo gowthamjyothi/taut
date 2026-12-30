@@ -1,19 +1,21 @@
-"""The Browser tab's Google apps lane (Gmail, Tasks, Calendar).
+"""The Google account toolset (Gmail, Tasks, Calendar) for TAUT.
 
-A separate LLM lane that lives ONLY in the Browser tab of the chat and
-agent windows — the main chat and the coding agent no longer carry the
-Google tools. It answers requests about the signed-in user's real Google
-account through the Gmail MCP server's own toolset: the executor below
-calls the exact ``GoogleClient`` methods the MCP server registers as
-tools (gmail_search, gmail_read, gmail_send, gmail_reply, tasks_list,
-tasks_create, tasks_complete, calendar_list_events,
-calendar_create_event), so every use case the Browser tab's dropdown
-offers runs through the same Gmail / Tasks / Calendar MCP capability.
+This is the Gmail MCP server's own toolset wired into two places as
+NORMAL tools — never through the shared Chromium browser:
 
-The browser agent lane next to it stays browsers-only: when the user
-asks this lane to send an email it calls the Gmail API through the
-stored Google login (Login with Google) instead of opening Gmail in the
-shared Chromium and making the user sign in by hand.
+* the MAIN chat (app.server._chat_stream): the schemas below join the
+  web and file tools for every Google-login session with a stored
+  connection, so "send an email for me" in the plain chat just runs
+  gmail_send;
+* the agent window's Browser-tab lane (agents/manager._run_google_lane):
+  the same toolset for agent workspaces.
+
+The executor below calls the exact ``GoogleClient`` methods the MCP
+server registers as tools (gmail_search, gmail_read, gmail_send,
+gmail_reply, tasks_list, tasks_create, tasks_complete,
+calendar_list_events, calendar_create_event), so every use case the
+Browser tab's dropdown offers runs through the same Gmail / Tasks /
+Calendar MCP capability.
 """
 
 from taut_mcp.server.tools.google import GoogleError

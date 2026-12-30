@@ -165,9 +165,6 @@ class AgentManager:
         # Chat-window browser agent lane: one run per chat at a time.
         self._chat_browser_locks: dict[str, asyncio.Lock] = {}
         self._chat_browser_runs: dict[str, asyncio.Task] = {}
-        # Chat-window Google apps lane (Browser tab): one run per chat.
-        self._chat_google_locks: dict[str, asyncio.Lock] = {}
-        self._chat_google_runs: dict[str, asyncio.Task] = {}
 
     def sweep_local_workspaces(self) -> list[str]:
         """Startup cleanup: keep only the newest local workspaces.
@@ -802,11 +799,12 @@ class AgentManager:
             await self._restore_local_workspace(agent_id, responses)
         github_connection = self._github_connection(responses)
         web_enabled = "web" in self._agent_plugins(responses)
-        # The Google tools (Gmail, Tasks, Calendar) no longer run inside
+        # The Google tools (Gmail, Tasks, Calendar) do not run inside
         # the coding agent's MCP subprocess: the google plugin is
-        # retired and its capability moved to the Browser tab's Google
-        # apps lane (see run_chat_google_agent / run_agent_google_agent),
-        # so no TAUT_GOOGLE_* env is handed to this subprocess anymore.
+        # retired. They run in the main chat as normal chat tools
+        # (app.server._chat_stream) and in the agent window's Browser-tab
+        # lane (run_agent_google_agent), so no TAUT_GOOGLE_* env is handed
+        # to this subprocess.
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -2969,75 +2967,20 @@ class AgentManager:
         except Exception as exc:
             logger.warning("Could not save the chat browser history: %s", exc)
 
-    # --- Google apps lane (the Browser tab's Gmail / Tasks / Calendar
-    # agent). The main chat and the coding agent no longer carry the
-    # Google tools — this lane, reachable only from the Browser tab, is
-    # where they live. It runs the Gmail MCP server's own toolset via
-    # execute_chat_google_tool and never opens Gmail in the browser. ---
-
-    def _chat_google_lock(self, chat_id: str):
-        if chat_id not in self._chat_google_locks:
-            self._chat_google_locks[chat_id] = asyncio.Lock()
-        return self._chat_google_locks[chat_id]
-
-    def _chat_google_running(self, chat_id: str) -> bool:
-        task = self._chat_google_runs.get(chat_id)
-        return task is not None and not task.done()
+    # --- Google apps lane for the agent window (the Browser tab's Gmail /
+    # Tasks / Calendar agent). The main chat now carries the Google tools
+    # as normal chat tools (app.server._chat_stream), and the coding
+    # agent's own MCP subprocess stays Google-free; this lane runs the
+    # Gmail MCP server's own toolset via execute_chat_google_tool and
+    # never opens Gmail in the browser. ---
 
     @staticmethod
     def _persist_chat_google_history(save_history, conversation):
-        """Best effort persistence for the chat's Google apps lane."""
+        """Best effort persistence for the agent's Google apps lane."""
         try:
             save_history(list(conversation))
         except Exception as exc:
             logger.warning("Could not save the chat Google history: %s", exc)
-
-    async def run_chat_google_agent(
-        self,
-        chat_id: str,
-        email: str,
-        user_prompt: str,
-        effort: str,
-        google_client,
-        on_event=None,
-        load_history=None,
-        save_history=None,
-    ):
-        """Run the chat window's Google apps lane.
-
-        A separate LLM lane with the Gmail / Tasks / Calendar tools, the
-        same toolset the Gmail MCP server exposes. Conversation history
-        is owned by the caller (``load_history`` / ``save_history``
-        persist it to taut_chats under the same chat uuid with
-        role='google').
-        """
-        task = asyncio.current_task()
-        if self._chat_google_running(chat_id):
-            raise AgentWorkflowError(
-                "The Google apps agent is already running for this chat"
-            )
-        async with self._chat_google_lock(chat_id):
-            if self._chat_google_running(chat_id):
-                raise AgentWorkflowError(
-                    "The Google apps agent is already running for this chat"
-                )
-            if task is not None:
-                self._chat_google_runs[chat_id] = task
-            try:
-                return await self._run_google_lane(
-                    email,
-                    user_prompt,
-                    effort,
-                    google_client,
-                    on_event=on_event,
-                    load_history=load_history,
-                    save_history=save_history,
-                    activity_prefix=f"chat-google-agent:{chat_id}",
-                    record_token_usage=None,
-                )
-            finally:
-                if task is not None:
-                    self._chat_google_runs.pop(chat_id, None)
 
     async def _run_google_lane(
         self,

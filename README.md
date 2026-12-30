@@ -316,26 +316,31 @@ the host (Render's build command does this automatically).
 The auth page offers **Login with Google** next to Login with GitHub. The
 Google tools (`gmail_search`, `gmail_read`, `gmail_send`, `gmail_reply`,
 `tasks_list`, `tasks_create`, `tasks_complete`, `calendar_list_events`,
-and `calendar_create_event` — the Gmail MCP server's own toolset) live
-ONLY in the **Browser tab** of both the chat and the agent windows:
+and `calendar_create_event` — the Gmail MCP server's own toolset) are
+**normal chat tools**:
 
-- **The Browser tab has a "Google apps" lane** with a dropdown of ready
-  use cases (search my inbox, send an email, create a task, my upcoming
-  events, …). Picking one drops a filled-in prompt into its composer;
-  sending runs the lane, which calls the Gmail / Tasks / Calendar tools
-  on the connected account. The live browser above it stays for
-  browsing — asking for email never opens Gmail in the browser or asks
-  for a sign-in there.
-- **The main chat and the coding agent do not carry these tools.** The
-  chat keeps its web and file tools, and the agent's "+ plugin" picker
-  offers GitHub and Web Search only (the old Google plugin is retired).
-  An email request lands in the Browser tab, where the Google apps lane
-  handles it through the stored Google connection.
+- **The main chat carries them directly.** Ask in the plain chat —
+  "send an email for me: To …, Subject …, Body …", "create a Google
+  Task", "what's on my calendar this week" — and the chat model calls
+  `gmail_send` / `tasks_create` / `calendar_list_events` like its web
+  and file tools, through your connected Google account. The exchange
+  is saved with the chat like any other message. An email request
+  never opens Gmail in a browser and never asks for a sign-in there.
+- **The agent window keeps a "Google apps" lane in its Browser tab**
+  with a dropdown of ready use cases (search my inbox, send an email,
+  create a task, my upcoming events, …). Picking one drops a filled-in
+  prompt into its composer; sending runs the lane, which calls the
+  same Gmail / Tasks / Calendar tools on the connected account. The
+  chat window's Browser tab is browsers-only (the live browser plus
+  the browser agent).
+- **Everyone else gets an honest answer, not an error.** A GitHub
+  login's chat explains the tools need a Google login; a Google login
+  whose connection could not be stored (the `taut_google_accounts`
+  table missing or blocked) explains exactly that — see the setup
+  steps below.
 
-The lane's conversation is saved with its chat (`role: "google"` row,
-like the browser agent's) or with the agent, so reloading shows it
-again. `python scripts/check_browser_google_front.py` statically
-verifies the frontend wiring.
+`python scripts/check_browser_google_front.py` statically verifies the
+frontend wiring.
 
 Setup (once):
 
@@ -375,10 +380,13 @@ env vars or the table, the Google login and tools simply stay hidden.
 
 **A Google login is required to use them.** The session records how the
 user signed in (`provider`: `google`, `github`, or `github_app`), and the
-Browser tab's Google apps lane only unlocks for a Google login: a
+Google tools only unlock for a Google login with a stored connection: a
 GitHub login never reaches the stored connection, even when its email
-matches a connected Google account — the lane answers "Login with
-Google first" instead. The GitHub login itself only accepts the
+matches a connected Google account — the chat explains that a Google
+login is needed, and the agent lane answers "Login with Google first". A
+Google login without a stored refresh token (the table above missing or
+blocked in Supabase) is told exactly that instead of being sent around
+the same login loop. The GitHub login itself only accepts the
 account's primary **verified** email (an unverified secondary email
 proves nothing about ownership).
 

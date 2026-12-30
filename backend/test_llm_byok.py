@@ -689,7 +689,10 @@ class LaneChatTests(unittest.IsolatedAsyncioTestCase):
         request = client.requests[0]
         self.assertEqual(request["messages"][0], {
             "role": "system",
-            "content": server_module.CHAT_SYSTEM_PROMPT,
+            "content": (
+                server_module.CHAT_SYSTEM_PROMPT
+                + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN
+            ),
         })
         self.assertEqual(request["tools"], server_module.CHAT_TOOLS)
         self.assertEqual(request["model"], "user-model")

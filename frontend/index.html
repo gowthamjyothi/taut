@@ -93,7 +93,7 @@
                             <p id="chat-model-name"></p>
                             <a class="byok-link" href="/byok" title="Add your own api keys and base urls; they are load balanced across every chat and agent">BYOK settings</a>
                         </div>
-                        <textarea class="chat-input" id="user" name="user_prompt" placeholder="Enter your prompt"></textarea>
+                        <textarea class="chat-input" id="user" name="user_prompt" placeholder="Ask anything — search the web, build files, or send an email from your Gmail"></textarea>
                         <select class="effort-select" id="effort" name="level">
   <option value="low">LOW</option>
   <option value="medium">MED</option>
@@ -214,36 +214,11 @@
                                 <button type="button" id="chat-browser-agent-send" onclick="sendChatBrowserAgentMessage()" title="Ctrl+Enter also sends">Send</button>
                             </form>
                         </section>
-                        <!-- Google apps (Gmail, Tasks, Calendar): the ONLY place
-                             these tools live — not the main chat, not the
-                             agent. The dropdown offers the ready use cases;
-                             each runs through the Gmail MCP tools wired to
-                             the user's connected Google account, so an email
-                             request never signs into Gmail in the browser
-                             above. -->
-                        <section class="browser-agent-panel google-apps-panel" id="chat-google-apps-panel">
-                            <div class="browser-agent-heading google-apps-heading">
-                                <h3>Google apps</h3>
-                                <select
-                                    class="google-usecase-select"
-                                    id="chat-google-usecase"
-                                    onchange="applyChatGoogleUseCase()"
-                                    aria-label="Pick a Google use case"></select>
-                            </div>
-                            <p class="browser-agent-hint">
-                                Gmail, Tasks, and Calendar on your connected Google account — pick a use case above or type below. It runs through the Gmail tools, never through the browser.
-                            </p>
-                            <p class="browser-agent-status" id="chat-google-agent-status" role="status" aria-live="polite"></p>
-                            <div class="browser-agent-messages" id="chat-google-agent-messages"></div>
-                            <form class="browser-agent-composer" onsubmit="return false">
-                                <textarea
-                                    id="chat-google-agent-input"
-                                    rows="2"
-                                    placeholder="For example: send an email to boss@example.com with the Friday report"
-                                    onkeydown="if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { sendChatGoogleAgentMessage(); }"></textarea>
-                                <button type="button" id="chat-google-agent-send" onclick="sendChatGoogleAgentMessage()" title="Ctrl+Enter also sends">Send</button>
-                            </form>
-                        </section>
+                        <!-- Google apps (Gmail, Tasks, Calendar) run in the
+                             MAIN chat as normal tools: ask there — e.g.
+                             "send an email for me" — and the chat itself
+                             sends it through your connected Google
+                             account, never through the browser. -->
                     </div>
                 </div>
 
@@ -3322,7 +3297,6 @@
             connectChatLiveBrowser();
             if (current_chat_id) {
                 loadChatBrowserAgentHistory(current_chat_id);
-                loadChatGoogleAgentHistory(current_chat_id);
             }
         }
 
@@ -3842,11 +3816,6 @@
             input.setSelectionRange(input.value.length, input.value.length);
         }
 
-        function applyChatGoogleUseCase()
-        {
-            fillGoogleComposer("chat-google-usecase", "chat-google-agent-input");
-        }
-
         function applyAgentGoogleUseCase()
         {
             fillGoogleComposer("agent-google-usecase", "agent-google-agent-input");
@@ -3863,153 +3832,6 @@
                 entry.textContent = message || "Google apps agent failed";
             }
             box.append(entry);
-        }
-
-        // Chat window's Google apps lane.
-        let chat_google_agent_running = false;
-        let chat_google_agent_loaded_chat = null;
-        const chat_google_activities = new Map();
-
-        function setChatGoogleAgentRunning(running)
-        {
-            chat_google_agent_running = running;
-            const sendButton = document.getElementById("chat-google-agent-send");
-            if (sendButton) sendButton.disabled = running;
-        }
-
-        function renderChatGoogleAgentMessage(message)
-        {
-            const box = document.getElementById("chat-google-agent-messages");
-            if (!box) return null;
-            const entry = document.createElement("div");
-            entry.className = "browser-agent-message "
-                + (message.role === "user" ? "browser-agent-user" : "browser-agent-assistant");
-            if (message.role === "user") {
-                entry.textContent = message.content;
-            } else {
-                entry.classList.add("markdown-body");
-                entry.innerHTML = renderMarkdown(message.content || "");
-            }
-            box.append(entry);
-            entry.scrollIntoView({block: "end", behavior: "smooth"});
-            return entry;
-        }
-
-        async function loadChatGoogleAgentHistory(chat_id, force = false)
-        {
-            const box = document.getElementById("chat-google-agent-messages");
-            if (!box) return;
-            if (!force && chat_google_agent_loaded_chat === chat_id) return;
-            chat_google_agent_loaded_chat = chat_id;
-            box.replaceChildren();
-            chat_google_activities.clear();
-            const status = document.getElementById("chat-google-agent-status");
-            if (status) status.textContent = "";
-            try {
-                const response = await fetch(
-                    "/api/chat/" + encodeURIComponent(chat_id) + "/google_agent"
-                );
-                if (!response.ok) return;
-                const data = await response.json();
-                for (const message of data.messages || []) {
-                    renderChatGoogleAgentMessage(message);
-                }
-            } catch (error) {
-                console.error("Could not load the Google apps history:", error);
-            }
-        }
-
-        function showChatGoogleActivity(event)
-        {
-            const box = document.getElementById("chat-google-agent-messages");
-            if (!box || !event.activity_id) return;
-            let entry = chat_google_activities.get(event.activity_id);
-            if (!entry) {
-                entry = document.createElement("div");
-                entry.className = "browser-agent-activity";
-                chat_google_activities.set(event.activity_id, entry);
-                box.append(entry);
-            }
-            const label = (event.name || "google tool").replace(/^(gmail|tasks|calendar)_/, "");
-            const mark = event.status === "error" ? " \u2717"
-                : event.status === "completed" ? " \u2713" : " \u2026";
-            entry.textContent = "\u2192 " + label + mark;
-            entry.classList.toggle("activity-error", event.status === "error");
-            entry.scrollIntoView({block: "end"});
-        }
-
-        async function runChatGoogleAgent(prompt)
-        {
-            if (!current_chat_id || chat_google_agent_running) return;
-            const chat_id = current_chat_id;
-            const box = document.getElementById("chat-google-agent-messages");
-            const status = document.getElementById("chat-google-agent-status");
-            setChatGoogleAgentRunning(true);
-            chat_google_activities.clear();
-            let liveEntry = null;
-            let streamed = "";
-            try {
-                if (prompt) {
-                    renderChatGoogleAgentMessage({role: "user", content: prompt});
-                }
-                if (status) status.textContent = "Starting the Google apps agent...";
-                const response = await fetch(
-                    "/api/chat/" + encodeURIComponent(chat_id) + "/google_agent",
-                    {
-                        method: "POST",
-                        headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify({user_prompt: prompt, effort: "medium"})
-                    }
-                );
-                if (!response.ok) {
-                    throw new Error(await getErrorMessage(response, "Google apps agent request failed"));
-                }
-                await readAgentEventStream(response, event => {
-                    if (!event || typeof event !== "object") return;
-                    if (event.type === "status") {
-                        if (event.text && status) status.textContent = event.text;
-                    } else if (event.type === "tool_activity") {
-                        showChatGoogleActivity(event);
-                    } else if (event.type === "google_agent_delta") {
-                        streamed += event.text || "";
-                        if (!liveEntry) {
-                            liveEntry = document.createElement("div");
-                            liveEntry.className =
-                                "browser-agent-message browser-agent-assistant markdown-body";
-                            box.append(liveEntry);
-                        }
-                        liveEntry.innerHTML = renderMarkdown(streamed);
-                        liveEntry.scrollIntoView({block: "end"});
-                    } else if (event.type === "google_agent_message") {
-                        if (liveEntry) liveEntry.remove();
-                        liveEntry = null;
-                        streamed = "";
-                        renderChatGoogleAgentMessage({
-                            role: "assistant",
-                            content: event.content,
-                        });
-                        if (status) status.textContent = "Google apps agent finished.";
-                    } else if (event.type === "error") {
-                        throw new Error(event.message || "Google apps agent failed");
-                    }
-                });
-            } catch (error) {
-                if (liveEntry) liveEntry.remove();
-                if (box) renderGoogleAgentError(box, error.message);
-                if (status) status.textContent = "";
-            } finally {
-                setChatGoogleAgentRunning(false);
-            }
-        }
-
-        async function sendChatGoogleAgentMessage()
-        {
-            if (!current_chat_id || chat_google_agent_running) return;
-            const input = document.getElementById("chat-google-agent-input");
-            const text = input.value.trim();
-            if (!text) return;
-            input.value = "";
-            await runChatGoogleAgent(text);
         }
 
         // Agent window's Google apps lane.
@@ -4853,11 +4675,8 @@
             current_chat_id = null;
             disconnectChatLiveBrowser();
             chat_browser_agent_loaded_chat = null;
-            chat_google_agent_loaded_chat = null;
             const browserMessages = document.getElementById("chat-browser-agent-messages");
             if (browserMessages) browserMessages.replaceChildren();
-            const googleMessages = document.getElementById("chat-google-agent-messages");
-            if (googleMessages) googleMessages.replaceChildren();
             render_chat_files([]);
 
             const all_links = document.querySelectorAll(".history-list a");
