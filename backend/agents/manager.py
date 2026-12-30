@@ -32,7 +32,6 @@ from agents.context import (
     truncate_text,
 )
 from agents.browser_service import browser_service
-from agents.login_context import google_connection_allowed
 from agents.planner import AgentPlanner, AgentPlanningError
 from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
@@ -166,6 +165,9 @@ class AgentManager:
         # Chat-window browser agent lane: one run per chat at a time.
         self._chat_browser_locks: dict[str, asyncio.Lock] = {}
         self._chat_browser_runs: dict[str, asyncio.Task] = {}
+        # Chat-window Google apps lane (Browser tab): one run per chat.
+        self._chat_google_locks: dict[str, asyncio.Lock] = {}
+        self._chat_google_runs: dict[str, asyncio.Task] = {}
 
     def sweep_local_workspaces(self) -> list[str]:
         """Startup cleanup: keep only the newest local workspaces.
@@ -785,54 +787,6 @@ class AgentManager:
             )
         }
 
-    def _google_environment(self, email: str | None, responses: dict) -> dict:
-        """Env vars that hand the agent's connected Google account (Gmail,
-        Google Tasks, and Google Calendar tools) to the MCP subprocess.
-
-        Empty unless the google plugin is enabled for this agent, TAUT has
-        google_client_id / google_client_secret configured, and the user
-        has logged in with Google (a stored refresh token). Any failure —
-        including a missing taut_google_accounts table — simply disables
-        the Google tools for this run.
-        """
-        if not email or "google" not in self._agent_plugins(responses):
-            return {}
-        if not google_connection_allowed():
-            # The stored connection belongs to Google logins only: a
-            # GitHub (or GitHub App) login must never reach the Gmail
-            # account, even when its email matches a connected row.
-            # Runs with no request context (a scheduled background run)
-            # keep the stored per-account consent.
-            return {}
-        client_id = (os.getenv("google_client_id") or "").strip()
-        client_secret = (os.getenv("google_client_secret") or "").strip()
-        if not client_id or not client_secret:
-            return {}
-        try:
-            result = (
-                self.db.table("taut_google_accounts")
-                .select("refresh_token")
-                .eq("email", email)
-                .limit(1)
-                .execute()
-            )
-        except Exception:
-            return {}
-        rows = getattr(result, "data", None) or []
-        refresh_token = (
-            rows[0].get("refresh_token")
-            if rows and isinstance(rows[0], dict)
-            else None
-        )
-        if not refresh_token:
-            return {}
-        return {
-            "TAUT_GOOGLE_CLIENT_ID": client_id,
-            "TAUT_GOOGLE_CLIENT_SECRET": client_secret,
-            "TAUT_GOOGLE_REFRESH_TOKEN": refresh_token,
-            "TAUT_GOOGLE_ACCOUNT_EMAIL": email,
-        }
-
     @asynccontextmanager
     async def _mcp_session(
         self,
@@ -848,11 +802,11 @@ class AgentManager:
             await self._restore_local_workspace(agent_id, responses)
         github_connection = self._github_connection(responses)
         web_enabled = "web" in self._agent_plugins(responses)
-        # The connected Google account of the user who owns this agent
-        # (Gmail / Google Tasks / Google Calendar tools). Empty unless
-        # the google plugin is enabled, TAUT is configured, and the user
-        # logged in with Google.
-        google_env = self._google_environment(email, responses)
+        # The Google tools (Gmail, Tasks, Calendar) no longer run inside
+        # the coding agent's MCP subprocess: the google plugin is
+        # retired and its capability moved to the Browser tab's Google
+        # apps lane (see run_chat_google_agent / run_agent_google_agent),
+        # so no TAUT_GOOGLE_* env is handed to this subprocess anymore.
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -866,7 +820,6 @@ class AgentManager:
                 "TAUT_WEB_ENABLED": str(web_enabled).lower(),
                 "TAUT_BROWSER_ENABLED": str(browser_preview_url is not None).lower(),
                 "TAUT_BROWSER_PREVIEW_URL": browser_preview_url or "",
-                **google_env,
                 # The shared Chromium daemon: whenever it is up, the agent
                 # gets the full browser tool set (preview QA plus internet
                 # browsing, search, and Gmail) on this same browser.
@@ -1710,7 +1663,13 @@ class AgentManager:
         return {"plugins": self._agent_plugins(responses)}
 
     async def save_plugins(self, agent_id: str, email: str, plugins):
-        """Store the plugin selection for this agent and report it back."""
+        """Store the plugin selection for this agent and report it back.
+
+        Plugin ids outside the catalog are dropped silently: retired
+        plugins (google moved to the Browser tab's Google apps lane)
+        stay saved on old agents, and those stale selections must not
+        brick the agent's next run.
+        """
         if not isinstance(plugins, list) or not all(
             isinstance(plugin_id, str) for plugin_id in plugins
         ):
@@ -1718,14 +1677,10 @@ class AgentManager:
                 status_code=400,
                 detail="plugins must be a list of plugin ids",
             )
-        unknown = {
-            plugin_id for plugin_id in plugins if plugin_id not in AGENT_PLUGIN_IDS
-        }
-        if unknown:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown plugin ids: {', '.join(sorted(unknown))}",
-            )
+        plugins = [
+            plugin_id for plugin_id in plugins
+            if plugin_id in AGENT_PLUGIN_IDS
+        ]
         async with self._agent_lock(agent_id):
             project = self._get_project(agent_id, email)
             todos = self._load_todos(project)
@@ -3013,6 +2968,402 @@ class AgentManager:
             save_history(list(conversation))
         except Exception as exc:
             logger.warning("Could not save the chat browser history: %s", exc)
+
+    # --- Google apps lane (the Browser tab's Gmail / Tasks / Calendar
+    # agent). The main chat and the coding agent no longer carry the
+    # Google tools — this lane, reachable only from the Browser tab, is
+    # where they live. It runs the Gmail MCP server's own toolset via
+    # execute_chat_google_tool and never opens Gmail in the browser. ---
+
+    def _chat_google_lock(self, chat_id: str):
+        if chat_id not in self._chat_google_locks:
+            self._chat_google_locks[chat_id] = asyncio.Lock()
+        return self._chat_google_locks[chat_id]
+
+    def _chat_google_running(self, chat_id: str) -> bool:
+        task = self._chat_google_runs.get(chat_id)
+        return task is not None and not task.done()
+
+    @staticmethod
+    def _persist_chat_google_history(save_history, conversation):
+        """Best effort persistence for the chat's Google apps lane."""
+        try:
+            save_history(list(conversation))
+        except Exception as exc:
+            logger.warning("Could not save the chat Google history: %s", exc)
+
+    async def run_chat_google_agent(
+        self,
+        chat_id: str,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        google_client,
+        on_event=None,
+        load_history=None,
+        save_history=None,
+    ):
+        """Run the chat window's Google apps lane.
+
+        A separate LLM lane with the Gmail / Tasks / Calendar tools, the
+        same toolset the Gmail MCP server exposes. Conversation history
+        is owned by the caller (``load_history`` / ``save_history``
+        persist it to taut_chats under the same chat uuid with
+        role='google').
+        """
+        task = asyncio.current_task()
+        if self._chat_google_running(chat_id):
+            raise AgentWorkflowError(
+                "The Google apps agent is already running for this chat"
+            )
+        async with self._chat_google_lock(chat_id):
+            if self._chat_google_running(chat_id):
+                raise AgentWorkflowError(
+                    "The Google apps agent is already running for this chat"
+                )
+            if task is not None:
+                self._chat_google_runs[chat_id] = task
+            try:
+                return await self._run_google_lane(
+                    email,
+                    user_prompt,
+                    effort,
+                    google_client,
+                    on_event=on_event,
+                    load_history=load_history,
+                    save_history=save_history,
+                    activity_prefix=f"chat-google-agent:{chat_id}",
+                    record_token_usage=None,
+                )
+            finally:
+                if task is not None:
+                    self._chat_google_runs.pop(chat_id, None)
+
+    async def _run_google_lane(
+        self,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        google_client,
+        on_event=None,
+        load_history=None,
+        save_history=None,
+        activity_prefix: str = "google-agent",
+        record_token_usage=None,
+    ):
+        """The shared Google apps tool loop (chat window and agent window).
+
+        Mirrors the chat browser lane's shape: bounded tool rounds, a
+        deterministic repeat breaker, streamed deltas, and one final
+        message event.
+        """
+        from agents.chat_google_agent import (
+            CHAT_GOOGLE_AGENT_MAX_HISTORY,
+            CHAT_GOOGLE_AGENT_MAX_TOOL_ROUNDS,
+            CHAT_GOOGLE_AGENT_REPEAT_LIMIT,
+            CHAT_GOOGLE_AGENT_TOOL_RESULT_CHARS,
+            CHAT_GOOGLE_TOOLS,
+            chat_google_agent_system_prompt,
+            execute_chat_google_tool,
+            google_tool_status,
+        )
+
+        async def emit(event):
+            if on_event is None:
+                return
+            result = on_event(event)
+            if asyncio.iscoroutine(result):
+                await result
+
+        history: list[dict] = []
+        if load_history is not None:
+            try:
+                loaded = load_history()
+            except Exception as exc:
+                logger.warning(
+                    "Could not load the Google lane history for %s: %s",
+                    email, exc,
+                )
+                loaded = None
+            if isinstance(loaded, list):
+                history = [
+                    message for message in loaded
+                    if isinstance(message, dict)
+                    and message.get("role") in {"user", "assistant"}
+                    and isinstance(message.get("content"), str)
+                    and message["content"]
+                ]
+        conversation = history + [{"role": "user", "content": user_prompt}]
+        if save_history is not None:
+            self._persist_chat_google_history(save_history, conversation)
+
+        await emit({
+            "type": "status",
+            "text": "Starting the Google apps agent...",
+        })
+        await emit({"type": "google_agent_started"})
+
+        messages = [
+            {
+                "role": "system",
+                "content": chat_google_agent_system_prompt(effort),
+            },
+            *conversation[-CHAT_GOOGLE_AGENT_MAX_HISTORY:],
+        ]
+
+        async def report_rate_limit_retry(attempt, total):
+            await emit({
+                "type": "status",
+                "text": (
+                    "A configured API key hit a temporary rate limit; "
+                    f"retrying with another configured key "
+                    f"({attempt + 1}/{total})."
+                ),
+            })
+
+        tool_call_count = 0
+        assistant_content = ""
+        repeat_counts: dict[str, int] = {}
+        forced_answer = False
+        for _round in range(CHAT_GOOGLE_AGENT_MAX_TOOL_ROUNDS + 1):
+            _tokens, _trimmed = fit_messages_to_budget(
+                messages,
+                CHAT_GOOGLE_TOOLS,
+            )
+            completion_request = {
+                "model": self.llm.model,
+                "messages": messages,
+                "reasoning_effort": effort,
+                "stream": True,
+                "on_retry": report_rate_limit_retry,
+            }
+            if not forced_answer:
+                completion_request["tools"] = CHAT_GOOGLE_TOOLS
+                completion_request["tool_choice"] = "auto"
+            stream = await self.llm.create_completion(**completion_request)
+            content_parts: list[str] = []
+            tool_calls_by_index: dict[int, dict] = {}
+            stream_usage = None
+            async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    stream_usage = usage
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    content_parts.append(delta.content)
+                    await emit({
+                        "type": "google_agent_delta",
+                        "text": delta.content,
+                    })
+                for call_delta in delta.tool_calls or []:
+                    call = tool_calls_by_index.setdefault(
+                        call_delta.index,
+                        {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        },
+                    )
+                    if call_delta.id:
+                        call["id"] = call_delta.id
+                    if call_delta.function and call_delta.function.name:
+                        call["function"]["name"] += call_delta.function.name
+                    if call_delta.function and call_delta.function.arguments:
+                        call["function"]["arguments"] += (
+                            call_delta.function.arguments
+                        )
+            if record_token_usage is not None and stream_usage is not None:
+                await record_token_usage(stream_usage)
+
+            assistant_content = "".join(content_parts)
+            tool_calls = [
+                call for _, call in sorted(tool_calls_by_index.items())
+            ]
+            assistant_message = {
+                "role": "assistant",
+                "content": assistant_content or None,
+            }
+            if tool_calls:
+                assistant_message["tool_calls"] = tool_calls
+            messages.append(assistant_message)
+
+            if not tool_calls:
+                if not assistant_content:
+                    raise AgentWorkflowError(
+                        "Google apps agent returned an empty response"
+                    )
+                break
+
+            tool_call_count += len(tool_calls)
+            for tool_call in tool_calls:
+                try:
+                    arguments = json.loads(
+                        tool_call["function"]["arguments"]
+                    )
+                except json.JSONDecodeError as exc:
+                    raise AgentWorkflowError(
+                        "LLM returned invalid Google tool arguments"
+                    ) from exc
+                if not isinstance(arguments, dict):
+                    raise AgentWorkflowError(
+                        "Google tool arguments must be a JSON object"
+                    )
+                tool_name = tool_call["function"]["name"]
+                await emit({
+                    "type": "status",
+                    "text": google_tool_status(tool_name),
+                })
+                activity = {
+                    "type": "tool_activity",
+                    "activity_id": f"{activity_prefix}:{tool_call_count}",
+                    "name": tool_name,
+                    "target": "",
+                    "status": "running",
+                }
+                await emit(activity)
+                result = await execute_chat_google_tool(
+                    tool_name, arguments, google_client
+                )
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": json.dumps(result, ensure_ascii=False)[
+                        :CHAT_GOOGLE_AGENT_TOOL_RESULT_CHARS
+                    ],
+                })
+                signature = (
+                    f"{tool_name}:"
+                    + json.dumps(
+                        arguments, sort_keys=True, ensure_ascii=False
+                    )
+                )
+                repeats = repeat_counts.get(signature, 0) + 1
+                repeat_counts[signature] = repeats
+                if repeats >= CHAT_GOOGLE_AGENT_REPEAT_LIMIT:
+                    forced_answer = True
+                    if messages and messages[-1]["role"] == "tool":
+                        messages[-1]["content"] += (
+                            " | You already ran this exact action "
+                            f"{repeats} times. Stop calling tools and answer "
+                            "the user now, in one short line."
+                        )
+                    await emit({
+                        "type": "status",
+                        "text": (
+                            "The Google apps agent repeated the same action; "
+                            "wrapping up with an answer..."
+                        ),
+                    })
+                await emit({
+                    **activity,
+                    "status": "error" if isinstance(result, dict) and "error" in result else "completed",
+                })
+
+        # The tool-round cap can exhaust with no final answer: refuse to
+        # save an empty reply.
+        if not assistant_content:
+            raise AgentWorkflowError(
+                "Google apps agent returned an empty response"
+            )
+
+        conversation.append({"role": "assistant", "content": assistant_content})
+        if save_history is not None:
+            self._persist_chat_google_history(save_history, conversation)
+        await emit({
+            "type": "google_agent_message",
+            "content": assistant_content,
+        })
+        return {"content": assistant_content}
+
+    # --- Agent-window Google apps lane (same toolset, per-agent
+    # history saved next to the browser agent's conversation) ---
+
+    def _google_agent_conversation(self, responses: dict) -> list[dict]:
+        """Return (creating if needed) the agent's Google lane chat."""
+        conversation = responses.get("google_agent")
+        if not isinstance(conversation, dict):
+            conversation = {}
+        messages = conversation.get("messages")
+        if not isinstance(messages, list):
+            messages = []
+        conversation["messages"] = [
+            message for message in messages if isinstance(message, dict)
+        ]
+        responses["google_agent"] = conversation
+        return conversation["messages"]
+
+    async def google_agent_state(self, agent_id: str, email: str):
+        """The saved Google apps lane conversation for this agent."""
+        project = self._get_project(agent_id, email)
+        responses = self._load_responses(project)
+        conversation = responses.get("google_agent")
+        raw = conversation.get("messages") if isinstance(conversation, dict) else None
+        if not isinstance(raw, list):
+            raw = []
+        messages = []
+        for message in raw:
+            if not isinstance(message, dict):
+                continue
+            entry = {
+                "role": message.get("role")
+                if message.get("role") in {"user", "assistant"}
+                else "assistant",
+                "content": message.get("content") or "",
+            }
+            messages.append(entry)
+        return {"messages": messages}
+
+    async def run_agent_google_agent(
+        self,
+        agent_id: str,
+        email: str,
+        user_prompt: str,
+        effort: str,
+        google_client,
+        on_event=None,
+    ):
+        """Run the agent window's Google apps lane (Browser tab).
+
+        Same lane as the chat window's, but its conversation is saved in
+        the agent's state next to the browser agent's. The coding agent
+        must not be mid-run (its lock is held while it works).
+        """
+        async with self._agent_lock(agent_id):
+            if self._is_agent_running(agent_id):
+                raise AgentWorkflowError(
+                    "Wait for the agent to finish before running the "
+                    "Google apps agent"
+                )
+            project = self._get_project(agent_id, email)
+            todos = self._load_todos(project)
+            responses = self._load_responses(project)
+            conversation = self._google_agent_conversation(responses)
+            conversation.append({"role": "user", "content": user_prompt})
+            self._save_state(agent_id, email, todos, responses)
+
+            def load_history():
+                return list(conversation[:-1])
+
+            def save_history(updated):
+                conversation[:] = [
+                    message for message in updated
+                    if isinstance(message, dict)
+                ]
+                self._save_state(agent_id, email, todos, responses)
+
+            return await self._run_google_lane(
+                email,
+                user_prompt,
+                effort,
+                google_client,
+                on_event=on_event,
+                load_history=load_history,
+                save_history=save_history,
+                activity_prefix=f"agent-google-agent:{agent_id}",
+                record_token_usage=self._token_usage_recorder(agent_id, email),
+            )
 
     async def create_plan(
         self,

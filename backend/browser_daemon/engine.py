@@ -492,6 +492,43 @@ class BrowserEngine:
         await self._broadcast({"type": "tabs", "tabs": self._tab_summaries()})
         return {"closed": tab_id}
 
+    async def clear_session(self):
+        """Log the browser out of everything: close every tab and wipe the
+        profile's cookies and permissions.
+
+        Used by TAUT's logout endpoint so site logins made in the live
+        Browser tab (Gmail, GitHub, ...) do not survive a logout. Site
+        data that is not cookie-based (localStorage) is scoped per origin
+        and unreachable from a closed page, so the durable reset is the
+        logout's profile-directory removal when the daemon is stopped.
+        """
+        if self._context is None:
+            return {"cleared": False, "running": False}
+        closed = []
+        for tab_id in list(self._order):
+            tab = self._tabs.get(tab_id)
+            if tab is None:
+                continue
+            try:
+                await tab.page.close()
+            except PlaywrightError:
+                pass
+            await self._detach_tab(tab_id)
+            closed.append(tab_id)
+        try:
+            await self._context.clear_cookies()
+        except PlaywrightError:
+            pass
+        try:
+            await self._context.clear_permissions()
+        except (PlaywrightError, AttributeError):
+            # Older Playwright builds without clear_permissions simply
+            # keep the (harmless) geolocation grants.
+            pass
+        await self._broadcast({"type": "tabs", "tabs": self._tab_summaries()})
+        await self._broadcast({"type": "session_cleared"})
+        return {"cleared": True, "closed_tabs": len(closed)}
+
     async def list_tabs(self):
         return {"tabs": self._tab_summaries()}
 

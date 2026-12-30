@@ -71,10 +71,37 @@ class AgentPluginsNormalizationTests(unittest.TestCase):
 
 
 class SavePluginsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_save_plugins_rejects_unknown_ids(self):
+    async def test_save_plugins_drops_retired_or_unknown_ids(self):
+        # Retired plugins (google moved to the Browser tab's Google apps
+        # lane) and unknown ids are dropped silently instead of being
+        # rejected: a stale selection saved before a retirement must
+        # not brick the agent's next run.
+        manager = _manager_without_init()
+        loaded = {"messages": [], "events": [], "plugins": []}
+        with (
+            patch.object(
+                AgentManager,
+                "_get_project",
+                return_value={"id": "agent-1"},
+            ),
+            patch.object(AgentManager, "_load_todos", return_value=[]),
+            patch.object(
+                AgentManager, "_load_responses", return_value=loaded
+            ),
+            patch.object(AgentManager, "_save_state"),
+        ):
+            result = await manager.save_plugins(
+                "agent-1", "user@example.test",
+                ["web", "google", "nope"],
+            )
+        self.assertEqual(result, {"plugins": ["web"]})
+
+    async def test_save_plugins_still_rejects_non_lists(self):
         manager = _manager_without_init()
         with self.assertRaises(HTTPException) as raised:
-            await manager.save_plugins("agent-1", "user@example.test", ["web", "nope"])
+            await manager.save_plugins(
+                "agent-1", "user@example.test", "web"
+            )
         self.assertEqual(raised.exception.status_code, 400)
 
     async def test_save_plugins_persists_normalized_selection(self):
@@ -251,11 +278,13 @@ class _FakeGoogleTable:
 
 
 class McpServerGoogleToolsIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    """Spawn the real MCP server and list its Google tools.
+    """Spawn the real MCP server and list its tools.
 
-    The google plugin only hands the connected Google account (refresh
-    token) to the MCP subprocess when the plugin is enabled for the agent
-    and the user logged in with Google.
+    The google plugin is retired: the coding agent's MCP subprocess must
+    never expose the Gmail / Tasks / Calendar tools anymore — that
+    capability moved to the Browser tab's Google apps lane. Even a
+    legacy agent with "google" still saved, a configured client, and a
+    stored refresh token registers nothing.
     """
 
     AGENT_ID = "agent-google-itest"
@@ -291,10 +320,10 @@ class McpServerGoogleToolsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
 
-    async def test_google_tools_registered_when_plugin_on_and_logged_in(self):
+    async def test_google_tools_absent_even_for_legacy_plugin_and_login(self):
         tools = await self._list_tool_names(
             {"plugins": ["google", "web"]},
-            google_rows=[{"refresh_token": "rt"}],
+            google_rows=[{"email": "user@example.test", "refresh_token": "rt"}],
         )
         for name in (
             "gmail_search",
@@ -307,25 +336,18 @@ class McpServerGoogleToolsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "calendar_list_events",
             "calendar_create_event",
         ):
-            self.assertIn(name, tools)
-
-    async def test_google_tools_absent_when_plugin_off(self):
-        tools = await self._list_tool_names(
-            {"plugins": ["web"]},
-            google_rows=[{"refresh_token": "rt"}],
-        )
-        self.assertNotIn("gmail_search", tools)
-        self.assertNotIn("calendar_create_event", tools)
-        # Web tools still register.
+            self.assertNotIn(name, tools)
+        # The coding agent's real tools still register.
         self.assertIn("web_search", tools)
 
-    async def test_google_tools_absent_when_not_logged_in(self):
+    async def test_web_tools_register_when_the_plugin_is_on(self):
         tools = await self._list_tool_names(
-            {"plugins": ["google"]},
-            google_rows=[],
+            {"plugins": ["web"]},
+            google_rows=[{"email": "user@example.test", "refresh_token": "rt"}],
         )
+        self.assertIn("web_search", tools)
+        self.assertIn("web_read", tools)
         self.assertNotIn("gmail_search", tools)
-        self.assertNotIn("tasks_create", tools)
 
 
 if __name__ == "__main__":

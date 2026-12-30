@@ -463,151 +463,15 @@ CHAT_FILE_TOOLS = [
 CHAT_FILE_TOOL_NAMES = {"create_file", "edit_file", "patch_file"}
 CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS
 
-# --- Google (Gmail, Tasks, Calendar) chat tools ---------------------------
+# --- Google (Gmail, Tasks, Calendar) in the Browser tab only --------------
 #
-# Offered only to users who logged in with Google (a stored refresh token):
-# the same capability the agent's "google" plugin has, callable straight
-# from the chat tab.
-
-CHAT_GOOGLE_PROMPT_ADDON = (
-    " You also have Google tools wired to the user's own Google account: "
-    "gmail_search searches their Gmail, gmail_read reads one message, "
-    "gmail_send sends an email, gmail_reply replies in a thread, "
-    "tasks_list lists Google Tasks, tasks_create creates one, "
-    "tasks_complete completes one, calendar_list_events lists upcoming "
-    "Google Calendar events, and calendar_create_event creates an event. "
-    "Use them whenever the user asks about their mail, tasks, or "
-    "calendar, such as 'check my inbox', 'search for the invoice email', "
-    "'create a task to call the bank', or 'schedule a meeting tomorrow "
-    "at 3pm'. For actions that change the account (gmail_send, "
-    "gmail_reply, tasks_create, tasks_complete, calendar_create_event) "
-    "do exactly what the user asked and nothing more, and report what "
-    "you did; if the request is ambiguous, ask before acting. Never "
-    "invent message ids or event ids: list or search first, then use the "
-    "real ids in your result."
-)
-
-CHAT_GOOGLE_TOOL_NAMES = {
-    "gmail_search",
-    "gmail_read",
-    "gmail_send",
-    "gmail_reply",
-    "tasks_list",
-    "tasks_create",
-    "tasks_complete",
-    "calendar_list_events",
-    "calendar_create_event",
-}
-
-
-def _chat_google_tool(name, description, properties, required):
-    return {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-            },
-        },
-    }
-
-
-CHAT_GOOGLE_TOOLS = [
-    _chat_google_tool(
-        "gmail_search",
-        "Search the signed-in user's Gmail (supports Gmail operators "
-        "like from:, subject:, newer_than:).",
-        {
-            "query": {"type": "string"},
-            "max_results": {"type": "integer", "default": 10},
-        },
-        ["query"],
-    ),
-    _chat_google_tool(
-        "gmail_read",
-        "Read one Gmail message in full by its id.",
-        {
-            "message_id": {"type": "string"},
-        },
-        ["message_id"],
-    ),
-    _chat_google_tool(
-        "gmail_send",
-        "Send an email from the user's Gmail account.",
-        {
-            "to": {"type": "string", "description": "Comma-separated addresses."},
-            "subject": {"type": "string"},
-            "body": {"type": "string"},
-            "cc": {"type": "string"},
-        },
-        ["to", "subject", "body"],
-    ),
-    _chat_google_tool(
-        "gmail_reply",
-        "Reply to one Gmail message, keeping it in its thread.",
-        {
-            "message_id": {"type": "string"},
-            "body": {"type": "string"},
-        },
-        ["message_id", "body"],
-    ),
-    _chat_google_tool(
-        "tasks_list",
-        "List the user's Google Tasks.",
-        {"max_results": {"type": "integer", "default": 25}},
-        [],
-    ),
-    _chat_google_tool(
-        "tasks_create",
-        "Create a Google Task on the user's default task list.",
-        {
-            "title": {"type": "string"},
-            "notes": {"type": "string"},
-            "due": {
-                "type": "string",
-                "description": "Date (2026-12-31) or full timestamp.",
-            },
-        },
-        ["title"],
-    ),
-    _chat_google_tool(
-        "tasks_complete",
-        "Mark one Google Task as completed by id.",
-        {"task_id": {"type": "string"}},
-        ["task_id"],
-    ),
-    _chat_google_tool(
-        "calendar_list_events",
-        "List the user's upcoming Google Calendar events.",
-        {
-            "max_results": {"type": "integer", "default": 10},
-            "days": {"type": "integer", "default": 31},
-        },
-        [],
-    ),
-    _chat_google_tool(
-        "calendar_create_event",
-        "Create an event on the user's primary Google Calendar.",
-        {
-            "title": {"type": "string"},
-            "start": {
-                "type": "string",
-                "description": "Date (2026-12-31, all-day) or timestamp "
-                "(2026-12-31T15:00).",
-            },
-            "end": {"type": "string"},
-            "description": {"type": "string"},
-            "location": {"type": "string"},
-        },
-        ["title", "start"],
-    ),
-]
+# The Google tools no longer run in the main chat or the coding agent:
+# they live in the Browser tab's Google apps lane (the Gmail MCP
+# server's own toolset — see agents/chat_google_agent.py), offered only
+# to users who logged in with Google (a stored refresh token).
 
 # One GoogleClient per signed-in email, cached so the short-lived access
-# token survives across chat requests instead of a fresh refresh on
+# token survives across requests instead of a fresh refresh on
 # every message.
 _GOOGLE_CLIENTS: dict[str, GoogleClient] = {}
 
@@ -880,13 +744,11 @@ async def run_chat_tool(
     chat_id: str,
     name: str,
     arguments: dict,
-    google_client: GoogleClient | None = None,
 ):
     """Run one chat tool call; raises ValueError for unknown tools.
 
-    google_client carries the signed-in user's Google connection (None
-    when they never logged in with Google), and Google tool calls turn
-    into clean error payloads instead of hard failures.
+    Only the web and file tools run here: the Google tools moved to the
+    Browser tab's Google apps lane (agents.chat_google_agent).
     """
     if name == "web_search":
         from taut_mcp.server.tools.web import search_web
@@ -902,60 +764,6 @@ async def run_chat_tool(
             arguments["url"],
             max_chars=arguments.get("max_chars", 8000),
         )
-    if name in CHAT_GOOGLE_TOOL_NAMES:
-        if google_client is None:
-            return {
-                "error": (
-                    "Google is not connected; log in with Google and try again"
-                )
-            }
-        if name == "gmail_search":
-            return await google_client.gmail_search(
-                arguments["query"],
-                max_results=arguments.get("max_results", 10),
-            )
-        if name == "gmail_read":
-            return await google_client.gmail_read(
-                arguments["message_id"],
-                max_chars=arguments.get("max_chars", 20000),
-            )
-        if name == "gmail_send":
-            return await google_client.gmail_send(
-                arguments["to"],
-                arguments["subject"],
-                arguments["body"],
-                cc=arguments.get("cc", ""),
-            )
-        if name == "gmail_reply":
-            return await google_client.gmail_reply(
-                arguments["message_id"],
-                arguments["body"],
-            )
-        if name == "tasks_list":
-            return await google_client.tasks_list(
-                max_results=arguments.get("max_results", 25),
-            )
-        if name == "tasks_create":
-            return await google_client.tasks_create(
-                arguments["title"],
-                notes=arguments.get("notes", ""),
-                due=arguments.get("due", ""),
-            )
-        if name == "tasks_complete":
-            return await google_client.tasks_complete(arguments["task_id"])
-        if name == "calendar_list_events":
-            return await google_client.calendar_list_events(
-                max_results=arguments.get("max_results", 10),
-                days=arguments.get("days", 31),
-            )
-        if name == "calendar_create_event":
-            return await google_client.calendar_create_event(
-                arguments["title"],
-                arguments["start"],
-                end=arguments.get("end", ""),
-                description=arguments.get("description", ""),
-                location=arguments.get("location", ""),
-            )
     if name == "create_file":
         return _chat_tool_create_file(chat_id, arguments)
     if name == "edit_file":
@@ -976,24 +784,6 @@ def chat_tool_status(name: str) -> str:
         return "Editing file..."
     if name == "patch_file":
         return "Patching file..."
-    if name == "gmail_search":
-        return "Searching your Gmail..."
-    if name == "gmail_read":
-        return "Reading the email..."
-    if name == "gmail_send":
-        return "Sending the email..."
-    if name == "gmail_reply":
-        return "Replying to the email..."
-    if name == "tasks_list":
-        return "Listing your Google Tasks..."
-    if name == "tasks_create":
-        return "Creating the Google Task..."
-    if name == "tasks_complete":
-        return "Completing the Google Task..."
-    if name == "calendar_list_events":
-        return "Checking your Google Calendar..."
-    if name == "calendar_create_event":
-        return "Creating the calendar event..."
     return "Using the web..."
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
@@ -1109,11 +899,12 @@ class LoginContextMiddleware:
     "github", "github_app"), but deeper layers — the agent manager —
     only receive an email. This middleware runs INSIDE SessionMiddleware
     (added before it, so it sits closer to the routes) and copies the
-    session's email + provider into the login context, where
-    _google_environment requires a Google login: a GitHub login never
-    reaches the stored Gmail connection, even when its email matches a
-    connected Google account. Background tasks spawned from a request
-    inherit the same context."""
+    session's email + provider into the login context, where gates that
+    demand a Google login (the Browser tab's Google apps lane resolves
+    its connection from the request session) fail closed for a GitHub
+    login: it never reaches the stored Gmail connection, even when its
+    email matches a connected Google account. Background tasks spawned
+    from a request inherit the same context."""
 
     def __init__(self, app):
         self.app = app
@@ -1254,9 +1045,9 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
     loop, one saved history — whichever LLM client the caller resolved
     (TAUT's own or the user's saved BYOK pool) serves the completions.
 
-    login_provider is how the requesting session signed in; the Google
-    tools join only for Google logins (a GitHub login never reaches
-    them, even when its email matches a connected account).
+    The main chat runs only the web and file tools; the Google tools
+    (Gmail, Tasks, Calendar) live in the Browser tab's Google apps lane
+    instead, so login_provider is accepted for callers but unused here.
     """
     chat_result = (
         sup.table("taut_chats")
@@ -1271,17 +1062,12 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
         raise HTTPException(status_code=404, detail="Chat not found")
 
     chat_row = chat_result.data[0]
-    # The system prompt steers the model between the modes: call the web,
-    # file, or Google tools when it wants them, otherwise just answer
-    # normally. It is injected fresh on every request and the persistence
-    # filter below keeps it out of the saved chat history.
-    google_client = _google_client_for(email, login_provider)
-    if google_client is not None:
-        tools = CHAT_TOOLS + CHAT_GOOGLE_TOOLS
-        system_prompt = CHAT_SYSTEM_PROMPT + CHAT_GOOGLE_PROMPT_ADDON
-    else:
-        tools = CHAT_TOOLS
-        system_prompt = CHAT_SYSTEM_PROMPT
+    # The system prompt steers the model between the modes: call the web
+    # or file tools when it wants them, otherwise just answer normally.
+    # It is injected fresh on every request and the persistence filter
+    # below keeps it out of the saved chat history.
+    tools = CHAT_TOOLS
+    system_prompt = CHAT_SYSTEM_PROMPT
     messages = [
         {"role": "system", "content": system_prompt},
         *chat_messages_from_row(chat_row),
@@ -1291,11 +1077,10 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
     async def stream_chat():
         parts = []
         try:
-            # Give the chat the agent's web, file, and (when connected)
-            # Google capability: the model may call web_search / web_read /
-            # create_file / edit_file / patch_file / the gmail_, tasks_,
-            # and calendar_ tools before it answers, over a small capped
-            # tool loop (a plain chat must never spin forever).
+            # Give the chat the agent's web and file capability: the model
+            # may call web_search / web_read / create_file / edit_file /
+            # patch_file before it answers, over a small capped tool loop
+            # (a plain chat must never spin forever).
             for _round in range(CHAT_WEB_TOOL_ROUNDS + 1):
                 stream = await client.create_completion(
                     model=client.model,
@@ -1352,7 +1137,6 @@ async def _chat_stream(req, email, client, byok=False, login_provider=None):
                             raise ValueError("Tool arguments must be a JSON object")
                         result = await run_chat_tool(
                             req.chat_id, name, arguments,
-                            google_client=google_client,
                         )
                     except Exception as exc:
                         result = {"error": str(exc) or "The tool failed"}
@@ -1550,15 +1334,16 @@ def _chat_owned_by(chat_id: str, email: str) -> bool:
     return bool(result.data)
 
 
-# --- Chat window browser agent -------------------------------------------
+# --- Chat window side lanes (browser agent + Google apps agent) -----------
 # The chat's Browser tab talks to the same browser agent lane the agent
 # window has, but chat-scoped: its conversation is persisted in taut_chats
 # under the SAME chat uuid with role='browser' (not 'user'), so the table
 # keeps one row per chat per lane and the main chat queries above stay
-# untouched (they read only the role='user' row).
+# untouched (they read only the role='user' row). The Google apps lane
+# stores its conversation the same way with role='google'.
 
-def _chat_browser_messages(content) -> list[dict]:
-    """Parse the role='browser' row's content into chat messages."""
+def _chat_lane_messages(content) -> list[dict]:
+    """Parse one side lane row's content into chat messages."""
     if isinstance(content, list):
         messages = content
     elif isinstance(content, str) and content:
@@ -1580,23 +1365,27 @@ def _chat_browser_messages(content) -> list[dict]:
     ]
 
 
-def _load_chat_browser_history(chat_id: str, email: str) -> list[dict]:
+def _load_chat_lane_history(
+    chat_id: str, email: str, role: str
+) -> list[dict]:
     result = (
         sup.table("taut_chats")
         .select("content")
         .eq("chat_id", chat_id)
         .eq("email", email)
-        .eq("role", "browser")
+        .eq("role", role)
         .limit(1)
         .execute()
     )
     if not result.data:
         return []
-    return _chat_browser_messages(result.data[0].get("content"))
+    return _chat_lane_messages(result.data[0].get("content"))
 
 
-def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
-    """Insert or update the chat's role='browser' row (best effort)."""
+def _save_chat_lane_history(
+    chat_id: str, email: str, role: str, conversation: list
+):
+    """Insert or update the chat's side lane row (best effort)."""
     content = json.dumps(
         [
             {
@@ -1615,13 +1404,13 @@ def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
         .update({"content": content})
         .eq("chat_id", chat_id)
         .eq("email", email)
-        .eq("role", "browser")
+        .eq("role", role)
         .select("chat_id")
         .execute()
     )
     if updated.data:
         return
-    # First browser message for this chat: insert the row, carrying the
+    # First message for this chat's lane: insert the row, carrying the
     # chat's name so the table stays readable.
     name_result = (
         sup.table("taut_chats")
@@ -1638,10 +1427,26 @@ def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
     sup.table("taut_chats").insert({
         "chat_id": chat_id,
         "chat_name": chat_name,
-        "role": "browser",
+        "role": role,
         "content": content,
         "email": email,
     }).execute()
+
+
+def _load_chat_browser_history(chat_id: str, email: str) -> list[dict]:
+    return _load_chat_lane_history(chat_id, email, "browser")
+
+
+def _save_chat_browser_history(chat_id: str, email: str, conversation: list):
+    _save_chat_lane_history(chat_id, email, "browser", conversation)
+
+
+def _load_chat_google_history(chat_id: str, email: str) -> list[dict]:
+    return _load_chat_lane_history(chat_id, email, "google")
+
+
+def _save_chat_google_history(chat_id: str, email: str, conversation: list):
+    _save_chat_lane_history(chat_id, email, "google", conversation)
 
 
 @app.get("/api/chat/{chat_id}/browser_agent")
@@ -1686,6 +1491,70 @@ async def run_chat_browser_agent(
             on_event=emit_event,
             load_history=lambda: _load_chat_browser_history(chat_id, email),
             save_history=lambda conversation: _save_chat_browser_history(
+                chat_id, email, conversation
+            ),
+        )
+    )
+
+
+# --- Chat window Google apps agent (Browser tab) ---------------------------
+# The Gmail / Tasks / Calendar capability of the chat window's Browser
+# tab: the main chat and the coding agent no longer offer these tools
+# — this lane runs the Gmail MCP server's own toolset, only for users
+# who logged in with Google.
+
+GOOGLE_LOGIN_REQUIRED_DETAIL = (
+    "Login with Google first: the Google apps (Gmail, Tasks, Calendar) "
+    "run on your connected Google account. Log out and sign in with "
+    "Google, then try again."
+)
+
+
+@app.get("/api/chat/{chat_id}/google_agent")
+def get_chat_google_agent(chat_id: str, request: Request):
+    """The saved Google apps conversation for this chat's Browser tab."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return {"messages": _load_chat_google_history(chat_id, email)}
+
+
+@app.post("/api/chat/{chat_id}/google_agent")
+async def run_chat_google_agent(
+    chat_id: str, req: BrowserAgentRequest, request: Request
+):
+    """Run the chat window's Google apps agent (Browser tab).
+
+    A separate LLM lane from the main chat: it carries only the Gmail /
+    Tasks / Calendar tools wired to the signed-in user's Google account,
+    so an email request never opens Gmail in the browser. The exchange
+    is saved to taut_chats under the same chat uuid with role='google'.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    google_client = _google_client_for(
+        email, request.session.get("provider")
+    )
+    if google_client is None:
+        raise HTTPException(status_code=400, detail=GOOGLE_LOGIN_REQUIRED_DETAIL)
+    _client, manager = _user_llm_lane(email)
+    return agent_event_stream(
+        lambda emit_event: manager.run_chat_google_agent(
+            chat_id,
+            email,
+            req.user_prompt.strip(),
+            req.effort,
+            google_client,
+            on_event=emit_event,
+            load_history=lambda: _load_chat_google_history(chat_id, email),
+            save_history=lambda conversation: _save_chat_google_history(
                 chat_id, email, conversation
             ),
         )
@@ -2173,6 +2042,51 @@ async def run_browser_agent(agent_id: str, req: BrowserAgentRequest, request: Re
             email,
             prompt,
             req.effort,
+            on_event=emit_event,
+        )
+    )
+
+
+@app.get("/api/agents/{agent_id}/google_agent")
+async def get_agent_google_agent(agent_id: str, request: Request):
+    """The saved Google apps conversation for this agent's Browser tab."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        return await agent_manager.google_agent_state(agent_id, email)
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/agents/{agent_id}/google_agent")
+async def run_agent_google_agent(
+    agent_id: str, req: BrowserAgentRequest, request: Request
+):
+    """Run the agent window's Google apps agent (Browser tab).
+
+    The same Gmail / Tasks / Calendar lane the chat window has, saved
+    with this agent: the coding agent itself keeps only its coding
+    tools, and an email request never opens Gmail in the browser.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not req.user_prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    google_client = _google_client_for(
+        email, request.session.get("provider")
+    )
+    if google_client is None:
+        raise HTTPException(status_code=400, detail=GOOGLE_LOGIN_REQUIRED_DETAIL)
+    _client, manager = _user_llm_lane(email)
+    return agent_event_stream(
+        lambda emit_event: manager.run_agent_google_agent(
+            agent_id,
+            email,
+            req.user_prompt.strip(),
+            req.effort,
+            google_client,
             on_event=emit_event,
         )
     )
@@ -2762,6 +2676,76 @@ async def google_callback(request: Request, code: str, state: str = ""):
 
     return RedirectResponse("/")
 
+
+async def _clear_browser_sessions():
+    """Clear every saved login of the shared Chromium browser.
+
+    When the daemon is up, its clear_session action closes all tabs and
+    wipes the profile's cookies (Gmail and other site logins live
+    there). When it is down nothing holds the profile directory, so it
+    is removed from disk and the next browser start recreates it empty.
+    """
+    import shutil
+
+    from agents.browser_service import browser_service
+
+    try:
+        if browser_service.is_running:
+            await browser_service.call("clear_session")
+            return {"browser": "cleared"}
+        profile_dir = os.getenv(
+            "TAUT_BROWSER_PROFILE_DIR",
+            str(Path(__file__).resolve().parents[1] / "browser_profile"),
+        )
+        shutil.rmtree(profile_dir, ignore_errors=True)
+        return {"browser": "profile-removed"}
+    except Exception as exc:
+        # Logout must succeed even when the browser cannot be cleared.
+        logger.warning("Could not clear the browser sessions: %s", exc)
+        return {"browser": "unavailable"}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request):
+    """Log out completely: the app session, the browser's saved sessions,
+    and the stored Google connection all go away.
+
+    * the session cookie is cleared (the next page load shows the login),
+    * the shared Chromium profile loses its cookies and tabs, so Gmail
+      and other site logins made in the Browser tab do not survive,
+    * the user's taut_google_accounts row is deleted, disconnecting the
+      Gmail / Tasks / Calendar tools until the next Google login.
+    """
+    email = request.session.get("email")
+    request.session.clear()
+    browser_result = {"browser": "skipped"}
+    google_result = {"google": "skipped"}
+    if email:
+        browser_result = await _clear_browser_sessions()
+        try:
+            stale = _GOOGLE_CLIENTS.pop(email, None)
+            if stale is not None:
+                try:
+                    await stale.aclose()
+                except Exception:
+                    pass
+            sup.table("taut_google_accounts").delete().eq(
+                "email", email
+            ).execute()
+            google_result = {"google": "disconnected"}
+        except Exception:
+            # A missing table must not break the logout itself.
+            logger.warning("Could not remove the Google account connection")
+            google_result = {"google": "unavailable"}
+    return {"logged_out": True, **browser_result, **google_result}
+
+
+@app.get("/api/auth/logout")
+async def logout_redirect(request: Request):
+    """Browser-friendly logout: same cleanup, then back to the login page."""
+    await logout(request)
+    return RedirectResponse("/")
+
 @app.get("/api/plugins")
 def list_plugins():
     return {"plugins": github_app.plugin_catalog()}
@@ -2851,21 +2835,6 @@ async def toggle_agent_plugin(
             status_code=404,
             detail=f"Unknown plugin: {plugin_id}",
         )
-    if (
-        plugin_id == "google"
-        and req.enabled
-        and _google_client_for(email, request.session.get("provider")) is None
-    ):
-        # The Google plugin is a live account connection, not just a
-        # toggle: enabling it requires a Google login with a stored
-        # refresh token (a GitHub login never satisfies it).
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Connect Google first: log in with Google, then enable "
-                "the Google plugin"
-            ),
-        )
     try:
         current = await agent_manager.get_plugins(agent_id, email)
         plugins = set(current.get("plugins", []))
@@ -2886,17 +2855,6 @@ async def save_agent_plugins(
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    if (
-        "google" in (req.plugins or [])
-        and _google_client_for(email, request.session.get("provider")) is None
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Connect Google first: log in with Google, then enable "
-                "the Google plugin"
-            ),
-        )
     try:
         return await agent_manager.save_plugins(agent_id, email, req.plugins)
     except (AgentWorkflowError, WorkspaceStorageError) as exc:

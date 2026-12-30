@@ -24,15 +24,6 @@ GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_APP_SCOPE = "user:email repo"
-# The Google plugin's consent screen scope string (login identity plus
-# Gmail read/send, Google Tasks, and Calendar events).
-GOOGLE_PLUGIN_SCOPE = (
-    "openid email profile "
-    "https://www.googleapis.com/auth/gmail.readonly "
-    "https://www.googleapis.com/auth/gmail.send "
-    "https://www.googleapis.com/auth/tasks "
-    "https://www.googleapis.com/auth/calendar.events"
-)
 AGENT_ID_PATTERN = r"[A-Za-z0-9_-]{1,128}"
 MAX_INSTALLATIONS = 10
 MAX_ACCESSIBLE_REPOS = 100
@@ -226,7 +217,12 @@ def authorize_url(state: str, redirect_uri: str | None = None) -> str:
 
 
 def plugin_catalog() -> list[dict]:
-    """Plugins advertised to the agent window "+ plugin" picker."""
+    """Plugins advertised to the agent window "+ plugin" picker.
+
+    The Google (Gmail, Tasks, Calendar) plugin is retired: those tools
+    now live only in the Browser tab's Google apps lane, not in the
+    coding agent — so no google entry is advertised here anymore.
+    """
     return [
         {
             "id": "github",
@@ -257,33 +253,6 @@ def plugin_catalog() -> list[dict]:
                 "kind": "none",
             },
             "tools": ["web_search", "web_read"],
-        },
-        {
-            "id": "google",
-            "name": "Google (Gmail, Tasks, Calendar)",
-            "provider": "TAUT",
-            "description": (
-                "Work on the signed-in Google account: search, read, send, "
-                "and reply to Gmail; create, list, and complete Google Tasks; "
-                "and list or create Google Calendar events."
-            ),
-            "auth": {
-                "kind": "oauth",
-                "provider": "Google",
-                "authorize_path": "/api/auth/google",
-                "scope": GOOGLE_PLUGIN_SCOPE,
-            },
-            "tools": [
-                "gmail_search",
-                "gmail_read",
-                "gmail_send",
-                "gmail_reply",
-                "tasks_list",
-                "tasks_create",
-                "tasks_complete",
-                "calendar_list_events",
-                "calendar_create_event",
-            ],
         },
     ]
 

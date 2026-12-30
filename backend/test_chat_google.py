@@ -561,6 +561,10 @@ class _FakeGoogleClient:
 
 
 class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
+    """The main chat runs ONLY the web and file tools now: the Google
+    tools (Gmail, Tasks, Calendar) moved to the Browser tab's Google
+    apps lane, so no login state — connected or not — adds them here."""
+
     async def _run_chat(self, llm, chat_table, google_table, provider="google"):
         from app.server import ChatRequest
 
@@ -579,7 +583,7 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
             )
         return _sse_events(body)
 
-    async def test_google_tools_hidden_without_configuration(self):
+    async def test_main_chat_has_no_google_tools_without_configuration(self):
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
         google_table = FakeGoogleTable(
@@ -599,7 +603,7 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
-    async def test_google_tools_hidden_without_login(self):
+    async def test_main_chat_has_no_google_tools_without_login(self):
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
         google_table = FakeGoogleTable(rows=[])  # user never logged in
@@ -611,7 +615,12 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
-    async def test_connected_user_gets_tools_and_dispatch(self):
+    async def test_connected_google_login_still_gets_no_main_chat_tools(self):
+        # The loophole the Browser-tab move closes: a fully connected
+        # Google account used to pull the gmail_/tasks_/calendar_ tools
+        # into the MAIN chat. Now the main chat keeps its plain toolset
+        # regardless — those tools live only in the Browser tab's
+        # Google apps lane (/api/chat/{id}/google_agent).
         llm = FakeChatLLM([
             FakeStream([_tool_call_chunk(
                 "call-1", "gmail_search", '{"query": "invoice"}',
@@ -628,23 +637,15 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         ):
             events = await self._run_chat(llm, chat_table, google_table)
 
-        # The model was offered the google tools plus the addon prompt.
+        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         self.assertEqual(
-            llm.requests[0]["tools"],
-            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+            llm.requests[0]["messages"][0]["content"],
+            server_module.CHAT_SYSTEM_PROMPT,
         )
-        self.assertTrue(
-            llm.requests[0]["messages"][0]["content"].startswith(
-                server_module.CHAT_SYSTEM_PROMPT
-            )
-        )
-        self.assertIn("gmail_search", llm.requests[0]["messages"][0]["content"])
-        # Status before dispatch, then the answer, then complete.
-        self.assertEqual(
-            [event["type"] for event in events],
-            ["status", "delta", "complete"],
-        )
-        self.assertEqual(events[0]["text"], "Searching your Gmail...")
+        # gmail_search is not an offered tool, so the call is not a tool
+        # round: the model's message is answered directly.
+        self.assertTrue(events)
+        self.assertEqual(events[-1]["type"], "complete")
 
     async def test_github_login_never_gets_google_tools(self):
         # The loophole this guards: the user's email HAS a connected
@@ -705,36 +706,22 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
 
-    async def test_dispatch_requires_a_connection(self):
-        result = await server_module.run_chat_tool(
-            CHAT_ID, "gmail_search", {"query": "invoice"}, google_client=None
-        )
-        self.assertIn("error", result)
-        self.assertIn("not connected", result["error"])
+    async def test_run_chat_tool_has_no_google_tools(self):
+        # The Google tool names are gone from the main chat's executor:
+        # they live in the Browser tab lane's own executor now.
+        with self.assertRaises(ValueError) as raised:
+            await server_module.run_chat_tool(
+                CHAT_ID, "gmail_search", {"query": "invoice"}
+            )
+        self.assertIn("Unknown chat tool", str(raised.exception))
 
-    async def test_google_tool_names_all_dispatched(self):
-        client = _FakeGoogleClient()
-        result = await server_module.run_chat_tool(
-            CHAT_ID, "gmail_search", {"query": "invoice"},
-            google_client=client,
-        )
-        client.gmail_search.assert_awaited_once_with(
-            "invoice", max_results=10
-        )
-        self.assertEqual(result["messages"][0]["subject"], "Invoice 42")
+    def test_status_text_has_no_google_lines(self):
+        from agents.chat_google_agent import CHAT_GOOGLE_TOOL_NAMES
 
-    def test_status_text_for_google_tools(self):
-        self.assertEqual(
-            server_module.chat_tool_status("gmail_search"),
-            "Searching your Gmail...",
-        )
-        self.assertEqual(
-            server_module.chat_tool_status("calendar_create_event"),
-            "Creating the calendar event...",
-        )
-        # Every advertised google tool has its own status line.
-        for tool in server_module.CHAT_GOOGLE_TOOL_NAMES:
-            self.assertNotEqual(
+        for tool in CHAT_GOOGLE_TOOL_NAMES:
+            # The chat's generic fallback, not a Google-specific line:
+            # the main chat never runs these tools.
+            self.assertEqual(
                 server_module.chat_tool_status(tool), "Using the web..."
             )
 
@@ -898,247 +885,113 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
 # --- Agent plugin wiring tests -----------------------------------------------
 
 
-class AgentGoogleEnvironmentTests(unittest.TestCase):
-    def _manager(self, google_rows=None):
+class AgentGoogleEnvironmentRemovedTests(unittest.TestCase):
+    """The google plugin is retired: the coding agent's MCP subprocess
+    must never receive the Google connection again — those tools live
+    in the Browser tab's Google apps lane now."""
+
+    def test_manager_has_no_google_environment_hook(self):
         from agents.manager import AgentManager
-        from agents.local_preview import LocalPreviewManager
 
-        manager = object.__new__(AgentManager)
-        manager._agent_locks = {}
-        manager._active_runs = {}
-        manager.local_previews = LocalPreviewManager()
-        manager.db = _fake_sup(
-            FakeChatTable(), FakeGoogleTable(rows=google_rows)
-        )
-        return manager
+        self.assertFalse(hasattr(AgentManager, "_google_environment"))
 
-    def setUp(self):
-        clear_login_context()
-        self.addCleanup(clear_login_context)
+    def test_mcp_session_never_injects_google_env(self):
+        import inspect
 
-    def _connected_rows(self):
-        return [{"email": EMAIL, "refresh_token": "rt"}]
+        from agents import manager as manager_module
 
-    def test_plugin_off_means_no_env(self):
-        manager = self._manager(google_rows=self._connected_rows())
-        env = manager._google_environment(
-            EMAIL, {"plugins": ["web", "github"]}
-        )
-        self.assertEqual(env, {})
-
-    def test_unconfigured_means_no_env(self):
-        manager = self._manager(google_rows=self._connected_rows())
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "", "google_client_secret": ""},
-            clear=False,
+        source = inspect.getsource(manager_module.AgentManager._mcp_session)
+        # The actual env keys the Google connection used to travel in —
+        # none of them may reach the coding agent's MCP subprocess.
+        for key in (
+            "TAUT_GOOGLE_CLIENT_ID",
+            "TAUT_GOOGLE_CLIENT_SECRET",
+            "TAUT_GOOGLE_REFRESH_TOKEN",
+            "TAUT_GOOGLE_ACCOUNT_EMAIL",
         ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
-
-    def test_not_logged_in_means_no_env(self):
-        manager = self._manager(google_rows=[])
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
-
-    def test_connected_plugin_builds_the_env(self):
-        # No request context (a scheduled background run): the stored
-        # per-account consent decides.
-        manager = self._manager(google_rows=self._connected_rows())
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google", "web"]}
-            )
-        self.assertEqual(env, {
-            "TAUT_GOOGLE_CLIENT_ID": "cid",
-            "TAUT_GOOGLE_CLIENT_SECRET": "csecret",
-            "TAUT_GOOGLE_REFRESH_TOKEN": "rt",
-            "TAUT_GOOGLE_ACCOUNT_EMAIL": EMAIL,
-        })
-
-    def test_no_email_means_no_env(self):
-        manager = self._manager(google_rows=self._connected_rows())
-        env = manager._google_environment(None, {"plugins": ["google"]})
-        self.assertEqual(env, {})
-
-    def test_github_login_never_gets_the_env(self):
-        # The loophole this guards: the email has a connected Google
-        # account, but the request signed in with GitHub — the agent's
-        # MCP subprocess must not receive the refresh token.
-        manager = self._manager(google_rows=self._connected_rows())
-        set_login_context(EMAIL, "github")
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
-
-    def test_github_app_login_never_gets_the_env(self):
-        manager = self._manager(google_rows=self._connected_rows())
-        set_login_context(EMAIL, "github_app")
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
-
-    def test_google_login_gets_the_env(self):
-        manager = self._manager(google_rows=self._connected_rows())
-        set_login_context(EMAIL, "google")
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env["TAUT_GOOGLE_REFRESH_TOKEN"], "rt")
-
-    def test_legacy_request_login_fails_closed(self):
-        # A request whose session predates provider tracking: no
-        # provider, no env (a re-login fixes it).
-        manager = self._manager(google_rows=self._connected_rows())
-        set_login_context(EMAIL, None)
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
-
-    def test_row_for_another_email_is_invisible(self):
-        manager = self._manager(
-            google_rows=[
-                {"email": "someone-else@example.test", "refresh_token": "rt"}
-            ]
-        )
-        set_login_context(EMAIL, "google")
-        with patch.dict(
-            "os.environ",
-            {"google_client_id": "cid", "google_client_secret": "csecret"},
-            clear=False,
-        ):
-            env = manager._google_environment(
-                EMAIL, {"plugins": ["google"]}
-            )
-        self.assertEqual(env, {})
+            self.assertNotIn(f'"{key}"', source)
 
 
 class GooglePluginCatalogTests(unittest.TestCase):
-    def test_google_plugin_is_advertised(self):
+    def test_google_plugin_is_no_longer_advertised(self):
         from app.github_app import plugin_catalog
 
-        catalog = {plugin["id"]: plugin for plugin in plugin_catalog()}
-        self.assertIn("google", catalog)
-        plugin = catalog["google"]
-        self.assertEqual(
-            plugin["auth"]["authorize_path"], "/api/auth/google"
-        )
-        self.assertIn("gmail_search", plugin["tools"])
-        self.assertIn("tasks_create", plugin["tools"])
-        self.assertIn("calendar_create_event", plugin["tools"])
+        catalog = {plugin["id"] for plugin in plugin_catalog()}
+        self.assertNotIn("google", catalog)
+        # The coding agent keeps its real plugins.
+        self.assertIn("github", catalog)
+        self.assertIn("web", catalog)
 
 
-# --- Plugin enable gating + GitHub email selection ----------------------------
+# --- Retired plugin handling + GitHub email selection -------------------------
 
 
-class PluginEnableGatingTests(unittest.IsolatedAsyncioTestCase):
-    """Enabling the google plugin requires an actual Google login."""
-
+class PluginRetiredTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         server_module._GOOGLE_CLIENTS.clear()
         self.addCleanup(server_module._GOOGLE_CLIENTS.clear)
 
-    async def _toggle(self, session, google_rows, enabled=True):
+    async def test_toggling_the_retired_google_plugin_is_unknown(self):
         from app.server import AgentPluginToggleRequest
 
-        request = _fake_request(session)
-        req = AgentPluginToggleRequest(enabled=enabled)
-        google_table = FakeGoogleTable(rows=google_rows)
-        get_plugins = AsyncMock(return_value={"plugins": []})
-        save_plugins = AsyncMock(return_value={"plugins": ["google"]})
-        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        request = _fake_request({"email": EMAIL, "provider": "google"})
+        req = AgentPluginToggleRequest(enabled=True)
         with (
-            patch.dict("os.environ", env, clear=False),
-            patch.object(server_module, "sup", _fake_sup(
-                FakeChatTable(), google_table
-            )),
-            patch.object(server_module.agent_manager, "get_plugins",
-                         get_plugins),
-            patch.object(server_module.agent_manager, "save_plugins",
-                         save_plugins),
-        ):
-            return await server_module.toggle_agent_plugin(
-                "agent-1", "google", req, request
-            )
-
-    async def test_github_login_cannot_enable_the_plugin(self):
-        session = {"email": EMAIL, "provider": "github"}
-        with self.assertRaises(server_module.HTTPException) as raised:
-            await self._toggle(
-                session, [{"email": EMAIL, "refresh_token": "rt"}]
-            )
-        self.assertEqual(raised.exception.status_code, 400)
-        self.assertIn("Connect Google first", str(raised.exception.detail))
-
-    async def test_connected_google_login_enables_the_plugin(self):
-        session = {"email": EMAIL, "provider": "google"}
-        result = await self._toggle(
-            session, [{"email": EMAIL, "refresh_token": "rt"}]
-        )
-        self.assertEqual(result, {"plugins": ["google"]})
-
-    async def test_google_login_without_a_row_cannot_enable(self):
-        # Logged in with Google, but no stored refresh token (the
-        # taut_google_accounts table is missing or the upsert failed).
-        session = {"email": EMAIL, "provider": "google"}
-        with self.assertRaises(server_module.HTTPException) as raised:
-            await self._toggle(session, [])
-        self.assertEqual(raised.exception.status_code, 400)
-
-    async def test_save_plugins_rejects_google_without_a_login(self):
-        from app.server import AgentPluginsRequest
-
-        request = _fake_request({"email": EMAIL, "provider": "github"})
-        req = AgentPluginsRequest(plugins=["web", "google"])
-        with (
-            patch.dict(
-                "os.environ",
-                {"google_client_id": "cid", "google_client_secret": "csecret"},
-                clear=False,
-            ),
             patch.object(server_module, "sup", _fake_sup(
                 FakeChatTable(),
                 FakeGoogleTable(rows=[{"email": EMAIL, "refresh_token": "rt"}]),
             )),
             self.assertRaises(server_module.HTTPException) as raised,
         ):
-            await server_module.save_agent_plugins("agent-1", req, request)
+            await server_module.toggle_agent_plugin(
+                "agent-1", "google", req, request
+            )
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertIn("Unknown plugin", str(raised.exception.detail))
+
+    def _bare_manager(self):
+        from agents.manager import AgentManager
+
+        manager = object.__new__(AgentManager)
+        manager._agent_locks = {}
+        return manager
+
+    async def test_save_plugins_filters_the_retired_google_plugin(self):
+        # An agent saved before the retirement still has "google" in its
+        # plugin list; saving again must drop it instead of bricking the
+        # agent's next run with an unknown-plugin rejection.
+        from unittest.mock import patch as _patch
+
+        manager = self._bare_manager()
+        project = object.__new__(type("P", (), {}))
+        responses = {"plugins": ["google"], "events": []}
+
+        def _noop_lock(_agent_id):
+            class _Lock:
+                async def __aenter__(self):
+                    return None
+
+                async def __aexit__(self, *_exc):
+                    return False
+            return _Lock()
+
+        with (
+            _patch.object(manager, "_agent_lock", _noop_lock),
+            _patch.object(manager, "_get_project", AsyncMock(return_value=project)),
+            _patch.object(manager, "_load_todos", AsyncMock(return_value=[])),
+            _patch.object(manager, "_load_responses", return_value=responses),
+            _patch.object(manager, "_save_state", AsyncMock()),
+        ):
+            result = await manager.save_plugins(
+                "agent-1", EMAIL, ["web", "google"]
+            )
+        self.assertEqual(result, {"plugins": ["web"]})
+        self.assertEqual(responses["plugins"], ["web"])
+
+    async def test_save_plugins_still_rejects_non_lists(self):
+        manager = self._bare_manager()
+        with self.assertRaises(server_module.HTTPException) as raised:
+            await manager.save_plugins("agent-1", EMAIL, "web")
         self.assertEqual(raised.exception.status_code, 400)
 
 

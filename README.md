@@ -313,18 +313,29 @@ the host (Render's build command does this automatically).
 
 ## Google: Login with Google, Gmail, Tasks, and Calendar
 
-The auth page offers **Login with Google** next to Login with GitHub, and
-the same login wires the user's Google account into both the chat and the
-agent:
+The auth page offers **Login with Google** next to Login with GitHub. The
+Google tools (`gmail_search`, `gmail_read`, `gmail_send`, `gmail_reply`,
+`tasks_list`, `tasks_create`, `tasks_complete`, `calendar_list_events`,
+and `calendar_create_event` — the Gmail MCP server's own toolset) live
+ONLY in the **Browser tab** of both the chat and the agent windows:
 
-- **Chat**: after logging in with Google, the chat model can call
-  `gmail_search`, `gmail_read`, `gmail_send`, `gmail_reply`, `tasks_list`,
-  `tasks_create`, `tasks_complete`, `calendar_list_events`, and
-  `calendar_create_event` ("check my inbox", "create a task to…",
-  "schedule a meeting tomorrow at 3pm").
-- **Agent**: the "+ plugin" picker has a **Google (Gmail, Tasks,
-  Calendar)** plugin whose tools are the same set, running on the user's
-  connected account.
+- **The Browser tab has a "Google apps" lane** with a dropdown of ready
+  use cases (search my inbox, send an email, create a task, my upcoming
+  events, …). Picking one drops a filled-in prompt into its composer;
+  sending runs the lane, which calls the Gmail / Tasks / Calendar tools
+  on the connected account. The live browser above it stays for
+  browsing — asking for email never opens Gmail in the browser or asks
+  for a sign-in there.
+- **The main chat and the coding agent do not carry these tools.** The
+  chat keeps its web and file tools, and the agent's "+ plugin" picker
+  offers GitHub and Web Search only (the old Google plugin is retired).
+  An email request lands in the Browser tab, where the Google apps lane
+  handles it through the stored Google connection.
+
+The lane's conversation is saved with its chat (`role: "google"` row,
+like the browser agent's) or with the agent, so reloading shows it
+again. `python scripts/check_browser_google_front.py` statically
+verifies the frontend wiring.
 
 Setup (once):
 
@@ -364,15 +375,27 @@ env vars or the table, the Google login and tools simply stay hidden.
 
 **A Google login is required to use them.** The session records how the
 user signed in (`provider`: `google`, `github`, or `github_app`), and the
-Gmail / Tasks / Calendar tools — in the chat, in the agent plugin, and in
-the agent's MCP runs — only unlock for a Google login: a GitHub login
-never reaches the stored connection, even when its email matches a
-connected Google account, and enabling the Google plugin in the picker
-first demands "Connect Google: log in with Google". The GitHub login
-itself only accepts the account's primary **verified** email (an
-unverified secondary email proves nothing about ownership). Scheduled
-agent runs, which act without a live session, still use the stored
-per-account consent that the Google login created.
+Browser tab's Google apps lane only unlocks for a Google login: a
+GitHub login never reaches the stored connection, even when its email
+matches a connected Google account — the lane answers "Login with
+Google first" instead. The GitHub login itself only accepts the
+account's primary **verified** email (an unverified secondary email
+proves nothing about ownership).
+
+## Logout
+
+**Your Works → Logout** (or `POST /api/auth/logout`, with a
+browser-friendly `GET` variant) ends everything at once:
+
+- the app session cookie is cleared (the next page load shows the
+  login page),
+- the shared Chromium's sessions are wiped — every tab closed, the
+  profile's cookies and permissions cleared (or the profile directory
+  removed when the daemon is stopped), so Gmail and other site logins
+  made in the Browser tab do not survive,
+- the stored Google connection (`taut_google_accounts` row) is deleted,
+  disconnecting the Gmail / Tasks / Calendar tools until the next
+  Google login.
 
 ## Chat topic images
 
