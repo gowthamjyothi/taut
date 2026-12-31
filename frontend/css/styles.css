@@ -513,19 +513,19 @@ main {
     text-decoration: underline;
 }
 
-/* ask_user card: the model's question to the user, matching the black
-   bubble family. Option pills fill the input; Answer POSTs back and
-   the run continues with the reply. */
+/* ask_user card: the model's question to the user, matching the grey
+   bubble family (.text panel + .user accents). Option pills fill the
+   input; Answer POSTs back and the run continues with the reply. */
 .ask-user-card {
     display: flex;
     flex-direction: column;
     gap: 10px;
     align-self: flex-start;
     max-width: 80%;
-    background: #000;
-    color: #fff;
-    border: 2px solid #fff;
-    box-shadow: 0 0 14px #ffffff55;
+    background: #1c1c1f;
+    color: #eee;
+    border: 1px solid #666;
+    box-shadow: 0 0 18px #ffffff1f;
     border-radius: 16px;
     padding: 14px 18px;
 }
@@ -552,9 +552,10 @@ main {
 }
 
 .ask-user-option {
-    background: #fff;
-    color: #000;
-    border: none;
+    background: #252528;
+    color: #fff;
+    border: 1px solid #fff;
+    box-shadow: 0 0 10px #ffffff40;
     border-radius: 12px;
     padding: 7px 13px;
     font-size: 12px;
@@ -563,7 +564,7 @@ main {
 }
 
 .ask-user-option:hover {
-    box-shadow: 0 0 10px #ffffff88;
+    box-shadow: 0 0 10px #ffffff66;
 }
 
 .ask-user-row {
@@ -574,10 +575,10 @@ main {
 .ask-user-input {
     flex: 1;
     min-width: 0;
-    background: #181818;
-    border: 1px solid #555;
+    background: #161618;
+    border: 1px solid #666;
     border-radius: 10px;
-    color: #fff;
+    color: #eee;
     padding: 9px 12px;
     font-size: 13px;
 }
@@ -585,13 +586,14 @@ main {
 .ask-user-input:focus {
     outline: none;
     border-color: #fff;
-    box-shadow: 0 0 8px #ffffff55;
+    box-shadow: 0 0 8px #ffffff40;
 }
 
 .ask-user-submit {
-    background: #fff;
-    color: #000;
-    border: none;
+    background: #252528;
+    color: #fff;
+    border: 1px solid #fff;
+    box-shadow: 0 0 10px #ffffff40;
     border-radius: 10px;
     padding: 0 16px;
     font-weight: bold;
@@ -599,7 +601,7 @@ main {
 }
 
 .ask-user-submit:hover {
-    box-shadow: 0 0 10px #ffffff88;
+    box-shadow: 0 0 10px #ffffff66;
 }
 
 .ask-user-submit:disabled {
