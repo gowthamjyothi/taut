@@ -34,6 +34,8 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "gmail_search": ("query",),
     "gmail_read": ("message_id",),
     "browser_gmail_send": ("to", "subject", "body"),
+    # The ask-user question (options truncated like every list)
+    "ask_user": ("question", "options"),
     # Chat file tools
     "create_file": ("path",),
     "edit_file": ("path",),
@@ -62,6 +64,7 @@ _TOOL_RESULT_KEYS: dict[str, tuple[str, ...]] = {
     # read_file's result carries the file's content for the MODEL only;
     # the card gets the path alone, never the content.
     "read_file": ("path",),
+    "ask_user": ("answer",),
     "write_file": ("path",),
     "apply_patch": ("path",),
     "delete_file": ("path",),

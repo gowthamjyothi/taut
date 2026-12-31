@@ -12,6 +12,7 @@ from taut_mcp.server.tools.browser import (
     BrowserDaemonClient,
     register_browser_tools,
 )
+from taut_mcp.server.tools.ask_user import register_ask_user_tools
 from taut_mcp.server.tools.files import register_file_tools
 from taut_mcp.server.tools.github import register_github_tools
 from taut_mcp.server.tools.google import register_google_tools
@@ -94,6 +95,15 @@ async def lifespan(server: FastMCP):
     browser_client = None
 
     try:
+
+        # 3b. Register ask_user (the agent loop intercepts it; this
+        # listing makes the tool visible to the model).
+
+        log("[TAUT MCP] Registering ask_user tool...")
+
+        register_ask_user_tools(server)
+
+        log("[TAUT MCP] ask_user registered")
 
         # 4. Register file tools
 

@@ -127,11 +127,14 @@ def main() -> int:
                 and user_border == "2px rgb(255, 255, 255)",
             )
 
-            # Share link: plain text on the far right of the tab bar.
+            # Share link: an SVG icon button on the far right of the
+            # tab bar — no box, strokes inheriting the quiet gray.
             share = page.locator(".share-link").first
             share_bg = share.evaluate("el => getComputedStyle(el).backgroundColor")
             box = share.bounding_box()
             tab_bar = page.locator(".window-bar").first.bounding_box()
+            check("share control is an svg icon",
+                  share.locator("svg").count() == 1)
             check("share link is text (no box)",
                   share_bg in ("rgba(0, 0, 0, 0)", "transparent"))
             check("share link on the right",

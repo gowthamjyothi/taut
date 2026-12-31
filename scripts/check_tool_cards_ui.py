@@ -55,7 +55,7 @@ HTML = """<!DOCTYPE html>
     <div class="window-tab">Preview</div>
     <div class="window-tab">Browser</div>
     <div class="window-tab">Files</div>
-    <button type="button" class="share-link">Share</button>
+    <button type="button" class="share-link" aria-label="Share"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.6" y1="10.6" x2="15.4" y2="6.4"></line><line x1="8.6" y1="13.4" x2="15.4" y2="17.6"></line></svg></button>
   </div>
 
   <div class="chat-messages" style="display:flex;flex-direction:column;gap:12px">

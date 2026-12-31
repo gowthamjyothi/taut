@@ -486,6 +486,242 @@ main {
     padding: 0 14px;
 }
 
+/* MCP link beside BYOK in the composer header: opens the MCP servers
+   dialog (add any server by URL; its tools join the chat). */
+.byok-link.mcp-link {
+    background: transparent;
+    border: none;
+    color: #4da6ff;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 0;
+}
+
+.byok-link.mcp-link:hover {
+    text-decoration: underline;
+}
+
+/* ask_user card: the model's question to the user, matching the black
+   bubble family. Option pills fill the input; Answer POSTs back and
+   the run continues with the reply. */
+.ask-user-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-self: flex-start;
+    max-width: 80%;
+    background: #000;
+    color: #fff;
+    border: 2px solid #fff;
+    box-shadow: 0 0 14px #ffffff55;
+    border-radius: 16px;
+    padding: 14px 18px;
+}
+
+.ask-user-title {
+    margin: 0;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #9a9a9a;
+}
+
+.ask-user-question {
+    margin: 0;
+    font-size: 14px;
+    font-weight: bold;
+    color: #fff;
+}
+
+.ask-user-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ask-user-option {
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 12px;
+    padding: 7px 13px;
+    font-size: 12px;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.ask-user-option:hover {
+    box-shadow: 0 0 10px #ffffff88;
+}
+
+.ask-user-row {
+    display: flex;
+    gap: 8px;
+}
+
+.ask-user-input {
+    flex: 1;
+    min-width: 0;
+    background: #181818;
+    border: 1px solid #555;
+    border-radius: 10px;
+    color: #fff;
+    padding: 9px 12px;
+    font-size: 13px;
+}
+
+.ask-user-input:focus {
+    outline: none;
+    border-color: #fff;
+    box-shadow: 0 0 8px #ffffff55;
+}
+
+.ask-user-submit {
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 10px;
+    padding: 0 16px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.ask-user-submit:hover {
+    box-shadow: 0 0 10px #ffffff88;
+}
+
+.ask-user-submit:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.ask-user-input.ask-user-error {
+    border-color: #a83232;
+}
+
+.ask-user-answered {
+    margin: 0;
+    font-size: 13px;
+    color: #c7cbd1;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* MCP servers dialog: reuses the share dialog shell with a server list
+   and an add-by-URL row. */
+.mcp-server-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+.mcp-server-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #181818;
+    border: 1px solid #3d424b;
+    border-radius: 10px;
+    padding: 8px 12px;
+}
+
+.mcp-server-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.mcp-server-name {
+    color: #fff;
+    font-size: 13px;
+    font-weight: bold;
+}
+
+.mcp-server-url {
+    color: #8a9aa8;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mcp-server-remove {
+    background: transparent;
+    border: 1px solid #a83232;
+    color: #ff7b7b;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.mcp-server-remove:hover {
+    background: #a83232;
+    color: #fff;
+}
+
+.mcp-empty {
+    color: #8a9aa8;
+    font-size: 13px;
+    margin: 0;
+}
+
+.mcp-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.mcp-add-row input {
+    flex: 1 1 160px;
+    min-width: 0;
+    background: #181818;
+    border: 1px solid #3d424b;
+    border-radius: 8px;
+    color: #fff;
+    padding: 9px 12px;
+    font-size: 13px;
+}
+
+.mcp-add-row input:focus {
+    outline: none;
+    border-color: #fff;
+}
+
+.mcp-add-row button {
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 16px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.mcp-add-row button:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+/* The Share button renders as an SVG icon: the strokes inherit the
+   tab bar's quiet gray and lift to white on hover. */
+.window-bar .share-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+}
+
+.window-bar .share-link svg {
+    display: block;
+}
+
 /* Follow-up recommendation pills: two clickable next-message
    suggestions (recomend1 / recomend2) render under each response;
    clicking one sends it as the next message automatically. */

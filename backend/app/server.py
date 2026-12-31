@@ -52,6 +52,8 @@ from agents.chat_google_agent import (
     execute_chat_google_tool,
     google_tool_status,
 )
+from agents import ask_user as ask_user_registry
+from agents import mcp_client
 from agents.tool_display import summarize_tool_args, summarize_tool_result
 from agents.login_context import set_login_context
 from agents.storage import WorkspaceStorageError
@@ -101,6 +103,13 @@ class AgentFileSelectionRequest(BaseModel):
 class AgentTaskRunRequest(BaseModel):
     effort: Literal["low", "medium", "high", "max"] = "medium"
     plugins: list[str] | None = None
+
+class AskUserAnswerRequest(BaseModel):
+    answer: str
+
+class McpServerRequest(BaseModel):
+    name: str
+    url: str
 
 class AgentPluginsRequest(BaseModel):
     plugins: list[str]
@@ -306,6 +315,98 @@ def _clear_user_providers(email):
     sup.table("taut_byok").delete().eq("email", email).execute()
 
 
+# --- The user's MCP servers (connected by URL on the home page) -----------
+# A user's added MCP servers live in the taut_mcp_servers table (email,
+# name, url) when it exists; a deployment without the table falls back
+# to an in-memory per-email store so the feature still works within the
+# process. Every listed tool joins the chat toolset under a prefixed
+# name (mcp__<server>__<tool>) through agents.mcp_client.
+_MCP_MEMORY: dict[str, list[dict]] = {}
+_MCP_TABLE_UNAVAILABLE = False
+MCP_SERVERS_MAX_PER_USER = 10
+
+
+def _normalize_mcp_server_entry(entry) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    name = (entry.get("name") or "").strip()
+    url = (entry.get("url") or "").strip()
+    if not name or not url:
+        return None
+    return {"name": name[:60], "url": url[:600]}
+
+
+def _load_mcp_servers(email: str) -> list[dict]:
+    """The user's saved MCP servers, newest last; [] when none saved.
+
+    Reads the table when available, otherwise the in-memory fallback."""
+    global _MCP_TABLE_UNAVAILABLE
+    if not _MCP_TABLE_UNAVAILABLE:
+        try:
+            response = (
+                sup.table("taut_mcp_servers")
+                .select("name, url")
+                .eq("email", email)
+                .order("created_at")
+                .execute()
+            )
+            return [
+                normalized
+                for row in response.data or []
+                if (normalized := _normalize_mcp_server_entry(row))
+            ]
+        except Exception:
+            # The table does not exist (or is blocked): the in-memory
+            # store keeps the feature working for this process.
+            _MCP_TABLE_UNAVAILABLE = True
+            logger.warning(
+                "taut_mcp_servers is unavailable; MCP servers stay in "
+                "memory for this process"
+            )
+    return [
+        normalized
+        for entry in _MCP_MEMORY.get(email, [])
+        if (normalized := _normalize_mcp_server_entry(entry))
+    ]
+
+
+def _save_mcp_server(email: str, name: str, url: str) -> None:
+    global _MCP_TABLE_UNAVAILABLE
+    if not _MCP_TABLE_UNAVAILABLE:
+        try:
+            sup.table("taut_mcp_servers").upsert({
+                "email": email,
+                "name": name,
+                "url": url,
+            }).execute()
+            return
+        except Exception:
+            _MCP_TABLE_UNAVAILABLE = True
+            logger.warning(
+                "taut_mcp_servers is unavailable; the MCP server was "
+                "saved in memory for this process"
+            )
+    servers = _MCP_MEMORY.setdefault(email, [])
+    servers.append({"name": name, "url": url})
+
+
+def _delete_mcp_server(email: str, name: str) -> bool:
+    global _MCP_TABLE_UNAVAILABLE
+    removed = False
+    if not _MCP_TABLE_UNAVAILABLE:
+        try:
+            sup.table("taut_mcp_servers").delete().eq("email", email).eq(
+                "name", name
+            ).execute()
+            removed = True
+        except Exception:
+            _MCP_TABLE_UNAVAILABLE = True
+    servers = _MCP_MEMORY.get(email, [])
+    before = len(servers)
+    _MCP_MEMORY[email] = [entry for entry in servers if entry.get("name") != name]
+    return removed or len(_MCP_MEMORY[email]) != before
+
+
 def _invalidate_user_llm(email):
     with _user_llm_lock:
         _user_llm_clients.pop(email, None)
@@ -386,7 +487,14 @@ CHAT_SYSTEM_PROMPT = (
     "answering about it, summarizing it, or editing it. The "
     "files you create are delivered to the user automatically, so "
     "summarize what you built and never repeat whole file contents "
-    "unless asked. For everything else, including casual conversation, "
+    "unless asked. ask_user asks the user one clarifying question "
+    "when their request is unclear, confusing, or missing a detail "
+    "that changes what you would do: call it instead of guessing — "
+    "the chat shows the question, the user's answer arrives as the "
+    "tool result, and you continue with certainty; ask as many "
+    "questions, one at a time, as are genuinely needed, but never "
+    "ask what you could reasonably assume or what the user already "
+    "answered. For everything else, including casual conversation, "
     "coding help, writing, explanations, opinions, and anything you "
     "already know, call no tool and simply reply with a normal "
     "response. When you do call a tool, wait for its result and then "
@@ -591,7 +699,48 @@ CHAT_FILE_TOOLS = [
 ]
 
 CHAT_FILE_TOOL_NAMES = {"create_file", "edit_file", "patch_file"}
-CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS
+
+# ask_user: when the request is confusing or missing a detail, the
+# model asks instead of guessing. The run suspends, the chat renders
+# the question card, and the user's answer arrives as the tool result.
+CHAT_ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask the user one clarifying question when their request "
+            "is unclear, confusing, ambiguous, or missing a necessary "
+            "detail (for example which file, what recipient, or what "
+            "range). The chat shows the question with your option "
+            "pills and an input; the user's answer comes back as the "
+            "tool result so you can continue with certainty. Ask as "
+            "many questions as genuinely needed, one at a time — "
+            "never guess on a detail that changes what you would do."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": (
+                        "One clear, self-contained question in the "
+                        "user's language."
+                    ),
+                },
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Up to 5 short clickable answer pills, "
+                        "optional."
+                    ),
+                },
+            },
+            "required": ["question"],
+        },
+    },
+}
+CHAT_TOOLS = CHAT_WEB_TOOLS + CHAT_FILE_TOOLS + [CHAT_ASK_USER_TOOL]
 
 # --- Google (Gmail, Tasks, Calendar) as normal chat tools ------------------
 #
@@ -938,6 +1087,7 @@ def chat_tool_status(name: str, done: bool = False) -> str:
         "edit_file": "Editing file...",
         "patch_file": "Patching file...",
         "read_file": "Reading the file...",
+        "ask_user": "Asking you...",
     }
     finished = {
         "web_search": "Searched the web.",
@@ -946,7 +1096,12 @@ def chat_tool_status(name: str, done: bool = False) -> str:
         "edit_file": "Edited the file.",
         "patch_file": "Patched the file.",
         "read_file": "Read the file.",
+        "ask_user": "Answered.",
     }
+    # A connected MCP server's tool: mcp__<server>__<tool>.
+    if name.startswith("mcp__"):
+        short = name.rsplit("__", 1)[-1].replace("_", " ")
+        return f"Running {short}..." if not done else f"Ran {short}."
     if done:
         return finished.get(name, "Finished the step.")
     return running.get(name, "Using the web...")
@@ -1290,6 +1445,57 @@ async def _chat_stream(
     system_prompt = CHAT_SYSTEM_PROMPT + chat_google_prompt_section(
         login_provider, google_client
     )
+    # The user's MCP servers (added by URL on the home page): each one's
+    # tool catalog joins this request under prefixed names. A server
+    # that cannot be listed right now is skipped with a note in the
+    # prompt instead of failing the whole message.
+    mcp_tool_map: dict[str, dict] = {}
+    for server in _load_mcp_servers(email):
+        try:
+            catalog = await mcp_client.list_tools(server["url"])
+        except Exception as exc:
+            logger.warning(
+                "MCP server %s (%s) could not be listed: %s",
+                server["name"], server["url"], exc,
+            )
+            system_prompt += (
+                f" The MCP server '{server['name']}' is connected but "
+                "unreachable right now, so its tools are not available "
+                "this turn."
+            )
+            continue
+        if not catalog:
+            continue
+        lines = [f" The MCP server '{server['name']}' is connected and provides these tools:"]
+        for mcp_tool in catalog:
+            chat_name = mcp_client.prefixed_tool_name(
+                server["name"], mcp_tool["name"]
+            )
+            if chat_name in mcp_tool_map or chat_name in {
+                tool["function"]["name"] for tool in tools
+            }:
+                continue
+            mcp_tool_map[chat_name] = {
+                "url": server["url"],
+                "tool": mcp_tool["name"],
+                "server": server["name"],
+            }
+            schema = mcp_tool["inputSchema"]
+            tools.append({
+                "type": "function",
+                "function": {
+                    "name": chat_name,
+                    "description": (
+                        (mcp_tool["description"] or mcp_tool["name"])
+                        + f" (from the MCP server '{server['name']}')"
+                    )[:600],
+                    "parameters": schema,
+                },
+            })
+            lines.append(
+                f"- {chat_name} (the server's '{mcp_tool['name']}' tool)"
+            )
+        system_prompt += " ".join(lines)
     # Files the user uploaded (or earlier runs created) are the chat's
     # workspace: naming them here lets the model reach for read_file on
     # the uploads it was told about.
@@ -1389,6 +1595,50 @@ async def _chat_stream(
                             activity["args"] = args_summary
                         activity["target"] = _chat_activity_target(name, arguments)
                     yield f"data: {json.dumps(activity, ensure_ascii=False)}\n\n"
+                    if name == "ask_user":
+                        # The model found the request unclear: the run
+                        # suspends while the chat shows the question
+                        # card, and the user's POSTed answer returns as
+                        # the tool result.
+                        question, options = ask_user_registry.parse_question(
+                            arguments if isinstance(arguments, dict) else {}
+                        )
+                        if not question:
+                            result = {
+                                "error": (
+                                    "ask_user needs a question; ask one "
+                                    "clear question or answer normally"
+                                )
+                            }
+                            yield f"data: {json.dumps({**activity, 'status': 'error'}, ensure_ascii=False)}\n\n"
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": call["id"],
+                                "content": json.dumps(result, ensure_ascii=False)[:8000],
+                            })
+                            tool_events.append({
+                                "role": "tool",
+                                "name": name,
+                                "status": "error",
+                                "created_at": datetime.now(timezone.utc).isoformat(),
+                            })
+                            continue
+                        yield f"data: {json.dumps({'type': 'ask_user', 'question': question, 'options': options}, ensure_ascii=False)}\n\n"
+                        ask_user_registry.register(f"chat:{req.chat_id}")
+                        answer = await ask_user_registry.wait_for_answer(
+                            f"chat:{req.chat_id}"
+                        )
+                        result = (
+                            {"answer": answer}
+                            if answer is not None
+                            else {
+                                "error": (
+                                    "The user did not answer in time; "
+                                    "explain what you could not do and "
+                                    "what you need to continue"
+                                )
+                            }
+                        )
                     if (
                         name in CHAT_GOOGLE_TOOL_NAMES
                         and google_client is None
@@ -1405,7 +1655,34 @@ async def _chat_stream(
                             raise ValueError(
                                 "Tool arguments must be a JSON object"
                             )
-                        if name in CHAT_GOOGLE_TOOL_NAMES:
+                        if name == "ask_user":
+                            pass  # Handled above: the awaited answer.
+                        elif name in mcp_tool_map:
+                            # One of the user's connected MCP servers'
+                            # tools, called through the MCP client.
+                            entry = mcp_tool_map[name]
+                            mcp_result = await mcp_client.call_tool(
+                                entry["url"], entry["tool"], arguments or {}
+                            )
+                            if mcp_result["is_error"]:
+                                result = {
+                                    "error": mcp_result["text"]
+                                    or "The MCP tool reported an error"
+                                }
+                            elif (
+                                not mcp_result["text"]
+                                and not mcp_result.get("structured")
+                            ):
+                                result = {
+                                    "result": "(the tool returned no output)"
+                                }
+                            else:
+                                result = {"text": mcp_result["text"]}
+                                if mcp_result.get("structured"):
+                                    result["structured"] = mcp_result[
+                                        "structured"
+                                    ]
+                        elif name in CHAT_GOOGLE_TOOL_NAMES:
                             result = await execute_chat_google_tool(
                                 name, arguments, google_client
                             )
@@ -2140,6 +2417,101 @@ async def upload_chat_files(
     }
 
 
+@app.get("/api/mcp_servers")
+def list_mcp_servers(request: Request):
+    """The user's connected MCP servers, with each one's live tool
+    count (best effort — an unreachable server shows as unavailable)."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    servers = _load_mcp_servers(email)
+    return {"servers": servers}
+
+
+@app.post("/api/mcp_servers")
+async def add_mcp_server(req: McpServerRequest, request: Request):
+    """Connect a new MCP server by URL (added from the home page).
+
+    The URL is validated and the server is contacted right away: its
+    tool catalog must come back (so a typo or dead URL is reported
+    now, with the tool count it brings to the chat)."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Server name cannot be empty")
+    try:
+        url = mcp_client.normalize_server_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    servers = _load_mcp_servers(email)
+    if any(entry["name"] == name for entry in servers):
+        raise HTTPException(
+            status_code=400,
+            detail=f"An MCP server named '{name}' is already connected",
+        )
+    if len(servers) >= MCP_SERVERS_MAX_PER_USER:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"At most {MCP_SERVERS_MAX_PER_USER} MCP servers can be "
+                "connected; remove one first"
+            ),
+        )
+    try:
+        tools = await mcp_client.list_tools(url, force=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Could not connect to that MCP server: "
+                f"{' '.join(str(exc).split())[:300]}"
+            ),
+        ) from exc
+    _save_mcp_server(email, name, url)
+    return {
+        "servers": _load_mcp_servers(email),
+        "added": {"name": name, "url": url, "tools": len(tools)},
+    }
+
+
+@app.delete("/api/mcp_servers/{name}")
+def remove_mcp_server(name: str, request: Request):
+    """Disconnect one of the user's MCP servers."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    removed = _delete_mcp_server(email, name)
+    if not removed:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    return {"servers": _load_mcp_servers(email)}
+
+
+@app.post("/api/chat/{chat_id}/answer")
+def submit_chat_answer(
+    chat_id: str, req: AskUserAnswerRequest, request: Request
+):
+    """The user's answer to an ask_user question the chat asked.
+
+    The chat stream is suspended waiting on the registry; this
+    delivers the answer, which becomes the ask_user tool result."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    if not req.answer.strip():
+        raise HTTPException(status_code=400, detail="Answer cannot be empty")
+    delivered = ask_user_registry.submit(f"chat:{chat_id}", req.answer.strip())
+    if not delivered:
+        raise HTTPException(
+            status_code=409,
+            detail="This chat is not waiting for an answer right now",
+        )
+    return {"delivered": True}
+
+
 @app.get("/api/chat/{chat_id}/files")
 def list_chat_files(chat_id: str, request: Request):
     """List the files the chat model built in temporary memory."""
@@ -2477,6 +2849,31 @@ async def run_agent_task(
         raise HTTPException(status_code=401, detail="Not authenticated")
     _client, manager = _user_llm_lane(email)
     return await _run_agent_task_flow(manager, agent_id, task_id, email, req)
+
+@app.post("/api/agents/{agent_id}/answer")
+def submit_agent_answer(
+    agent_id: str, req: AskUserAnswerRequest, request: Request
+):
+    """The user's answer to an ask_user question a running task asked.
+
+    The task's tool run is suspended waiting on the registry; this
+    delivers the answer, which becomes the ask_user tool result."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        agent_manager._get_project(agent_id, email)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="Agent not found") from exc
+    if not req.answer.strip():
+        raise HTTPException(status_code=400, detail="Answer cannot be empty")
+    delivered = ask_user_registry.submit(f"agent:{agent_id}", req.answer.strip())
+    if not delivered:
+        raise HTTPException(
+            status_code=409,
+            detail="This agent is not waiting for an answer right now",
+        )
+    return {"delivered": True}
 
 @app.post("/api/agents/{agent_id}/stop")
 async def stop_agent(agent_id: str, request: Request):

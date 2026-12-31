@@ -19,9 +19,46 @@ pure black background (`body { background: #000; }`): the user prompt
 is a black bubble with a white rim and a soft white glow
 (`0 0 14px #ffffff88`), and each assistant reply is its own black
 bubble with the same white rim and a softer glow
-(`0 0 14px #ffffff55`), both with 16px corners. The renderer escapes
+(`0 0 14px #ffffff55`), both with 16px corners. The **Share** control
+in the tab bar renders as an SVG icon (labeled for screen readers),
+keeping its quiet-gray-on-black look until hover. The renderer escapes
 every character of the model output before adding its own tags, so
 responses can never inject HTML.
+
+## ask_user: the model can ask when the prompt is unclear
+
+Both the chat and the agent carry an `ask_user` tool. When a request is
+unclear, confusing, or missing a detail that changes what the model
+would do, it calls `ask_user` with one clear question (and up to five
+clickable option pills) instead of guessing: the run suspends, a
+question card appears in the chat / agent window, and the user's typed
+or clicked answer — POSTed to `POST /api/chat/{id}/answer` or
+`POST /api/agents/{id}/answer` — becomes the tool result, so the model
+continues with the real answer. It may ask as many questions, one at a
+time, as are genuinely needed. An unanswered question times out after
+15 minutes and the model says what it could not do. On the agent side
+the tool is listed through the MCP server's catalog and intercepted in
+the task executor (`agents/manager._execute_task`); both lanes share one
+registry (`agents/ask_user`).
+
+## MCP servers: connect your own by URL
+
+TAUT ships an MCP *server*; it is also an MCP *client*. Every user can
+connect external MCP servers by URL (streamable HTTP or HTTP+SSE):
+click **＋MCP** beside the attach button in the composer (or the **MCP
+servers** link beside BYOK, or the entry in the Your Works dropdown),
+enter a name and the server URL, and TAUT connects immediately — the
+dialog reports how many tools it found. Those tools join every chat
+request as `mcp__<server>__<tool>` functions the model calls like any
+other tool, dispatched through `agents/mcp_client.py`. Unreachable
+servers are skipped per turn with a note in the prompt instead of
+failing the message; tool catalogs are cached per URL for five minutes.
+
+Servers persist in the `taut_mcp_servers` table (create it with
+`email`, `name`, `url`); when the table is unavailable the servers stay
+in memory for the process, so the feature works either way. Up to 10
+servers per user; remove one from the same dialog
+(`DELETE /api/mcp_servers/{name}`).
 
 ## Chat file uploads and read_file
 

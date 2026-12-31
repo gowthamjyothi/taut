@@ -25,6 +25,7 @@ from mcp.client.stdio import stdio_client
 from openai import APIError
 from mcp.shared.exceptions import McpError
 
+from agents import ask_user as ask_user_registry
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
     MAX_TOOL_OUTPUT_CHARS,
@@ -1273,6 +1274,7 @@ class AgentManager:
         plan_state=None,
         github_connection=None,
         record_token_usage=None,
+        ask_user_key=None,
     ):
         github_guidance = ""
         if github_connection:
@@ -1331,7 +1333,14 @@ class AgentManager:
                     "and run_check with exactly one of python-compile, python-unittest, "
                     "or pytest for supported verification. Use report_progress for brief "
                     "user-facing milestones before long operations; never put private "
-                    "reasoning in these updates. Continue until "
+                    "reasoning in these updates. When the user's request or the task "
+                    "is unclear, confusing, or missing a detail that changes what you "
+                    "would build, call ask_user with one clear question (option pills "
+                    "for the likely answers) instead of guessing: the agent window "
+                    "shows the question, the user's answer returns as the tool "
+                    "result, and you continue with certainty — ask as many "
+                    "questions, one at a time, as are genuinely needed, but never "
+                    "ask what the task or plan already answers. Continue until "
                     f"the assigned task is actually complete. The requested reasoning "
                     f"effort is {effort}; respect it and do not take low-effort shortcuts. "
                     f"You have a budget of about {round_budget} tool rounds for this "
@@ -1607,6 +1616,7 @@ class AgentManager:
                     "github_status": "Checking the connected GitHub repository...",
                     "github_pull": "Downloading files from the connected GitHub repository...",
                     "github_push": "Pushing workspace changes to the connected GitHub repository...",
+                    "ask_user": "Asking you...",
                 }.get(tool_name, f"Using {tool_name}...")
                 await emit_event({"type": "status", "text": tool_status})
                 activity = {
@@ -1633,6 +1643,64 @@ class AgentManager:
                 if args_summary:
                     activity["args"] = args_summary
                 await emit_event(activity)
+                if tool_name == "ask_user":
+                    # The task found an unclear or confusing detail: the
+                    # run suspends, the agent window shows the question
+                    # card, and the user's POSTed answer becomes the tool
+                    # result — the same registry the chat loop uses.
+                    question, options = ask_user_registry.parse_question(
+                        arguments
+                    )
+                    if not question:
+                        await emit_event({**activity, "status": "failed"})
+                        consecutive_tool_failures += 1
+                        return {
+                            "name": tool_name,
+                            "text": (
+                                "Tool error: ask_user needs a question. "
+                                "Ask one clear question or continue with "
+                                "your best-supported interpretation."
+                            ),
+                            "is_error": True,
+                            "repeat": False,
+                            "mutating": False,
+                        }
+                    await emit_event({
+                        **activity,
+                        "type": "ask_user",
+                        "question": question,
+                        "options": options,
+                        "status": "waiting",
+                    })
+                    answer = None
+                    if ask_user_key:
+                        ask_user_registry.register(ask_user_key)
+                        answer = await ask_user_registry.wait_for_answer(
+                            ask_user_key
+                        )
+                    await emit_event({**activity, "status": "completed"})
+                    if answer is None:
+                        return {
+                            "name": tool_name,
+                            "text": (
+                                "The user did not answer in time. "
+                                "Continue with your best-supported "
+                                "interpretation, or finish and note "
+                                "exactly what is still unclear."
+                            ),
+                            "is_error": False,
+                            "repeat": False,
+                            "mutating": False,
+                        }
+                    return {
+                        "name": tool_name,
+                        "text": (
+                            f"The user answered: {truncate_text(answer, 2000)}"
+                        ),
+                        "is_error": False,
+                        "repeat": False,
+                        "mutating": False,
+                    }
                 try:
                     result = await session.call_tool(
                         tool_name,
@@ -2598,6 +2666,9 @@ class AgentManager:
                 "workspace_checkpoint",
                 "context_window",
                 "tool_activity",
+                # ask_user is transient: the question card is only live
+                # while a run actually waits for the answer.
+                "ask_user",
             }:
                 payload = {
                     key: value
@@ -2670,6 +2741,7 @@ class AgentManager:
                     todos,
                     github_connection=self._github_connection(responses),
                     record_token_usage=self._token_usage_recorder(agent_id, email),
+                    ask_user_key=f"agent:{agent_id}",
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -4158,6 +4230,7 @@ class AgentManager:
                             todos,
                             github_connection=self._github_connection(responses),
                             record_token_usage=self._token_usage_recorder(agent_id, email),
+                            ask_user_key=f"agent:{agent_id}",
                         )
                         files, checkpoint = await checkpoint_workspace()
                     except (AgentWorkflowError, APIError, McpError, ValueError) as exc:
@@ -4463,6 +4536,9 @@ class AgentManager:
                 "workspace_checkpoint",
                 "context_window",
                 "tool_activity",
+                # ask_user is transient: the question card is only live
+                # while a run actually waits for the answer.
+                "ask_user",
             }:
                 self._append_event(
                     responses,
@@ -4531,6 +4607,7 @@ class AgentManager:
                     todos,
                     github_connection=self._github_connection(responses),
                     record_token_usage=self._token_usage_recorder(agent_id, email),
+                    ask_user_key=f"agent:{agent_id}",
                 )
                 files, checkpoint = await checkpoint_workspace()
             except (AgentWorkflowError, APIError, McpError, ValueError) as exc:

@@ -17,6 +17,7 @@
                 <div class="works-menu" id="works-menu" hidden>
                     <a href="/dashboard">Your Works</a>
                     <a href="/byok">BYOK</a>
+                    <a href="#" onclick="toggleWorksMenu(event); openMcpDialog(); return false;" title="Connect your own MCP server by URL — its tools join every chat">MCP servers</a>
                     <a href="/api/auth/logout" title="Log out: clears this session, the browser's saved logins, and the Google connection">Logout</a>
                 </div>
             </div>
@@ -85,7 +86,7 @@
 
                     <!-- Share: plain text on the far right of the tab bar,
                          not a boxed button in the composer. -->
-                    <button type="button" class="share-link" id="chat-share-btn" onclick="shareCurrentChat(event)" title="Create a public read-only link for this chat — anyone can open it without a login">Share</button>
+                    <button type="button" class="share-link" id="chat-share-btn" onclick="shareCurrentChat(event)" aria-label="Share this chat" title="Create a public read-only link for this chat — anyone can open it without a login"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.6" y1="10.6" x2="15.4" y2="6.4"></line><line x1="8.6" y1="13.4" x2="15.4" y2="17.6"></line></svg></button>
                 </div>
 
                 <!-- Panel 1: Chat Content -->
@@ -97,11 +98,13 @@
                         <div class="agent-composer-header">
                             <p id="chat-model-name"></p>
                             <a class="byok-link" href="/byok" title="Add your own api keys and base urls; they are load balanced across every chat and agent">BYOK settings</a>
+                            <button type="button" class="byok-link mcp-link" onclick="openMcpDialog()" title="Connect your own MCP server by URL — its tools join this chat">MCP servers</button>
                         </div>
                         <div class="chat-upload-chips" id="chat-upload-chips" hidden></div>
                         <textarea class="chat-input" id="user" name="user_prompt" placeholder="Ask anything — search the web, build files, or send an email from your Gmail"></textarea>
                         <input type="file" id="chat-file-input" multiple hidden />
                         <button type="button" class="chat-attach-button" onclick="document.getElementById('chat-file-input').click()" title="Attach text files to this chat — the assistant reads them with read_file">📎</button>
+                        <button type="button" class="chat-attach-button" onclick="openMcpDialog()" title="Add an MCP server by URL — its tools join this chat">＋MCP</button>
                         <select class="effort-select" id="effort" name="level">
   <option value="low">LOW</option>
   <option value="medium">MED</option>
@@ -271,7 +274,7 @@
 
                     <!-- Share: plain text on the far right of the tab bar,
                          not a boxed button in the composer. -->
-                    <button type="button" class="share-link" id="agent-share-btn" onclick="shareCurrentAgent(event)" title="Create a public read-only link for this agent and its files — anyone can open it without a login">Share</button>
+                    <button type="button" class="share-link" id="agent-share-btn" onclick="shareCurrentAgent(event)" aria-label="Share this agent" title="Create a public read-only link for this agent and its files — anyone can open it without a login"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.6" y1="10.6" x2="15.4" y2="6.4"></line><line x1="8.6" y1="13.4" x2="15.4" y2="17.6"></line></svg></button>
                 </div>
 
                 <div class="tab-panel active" id="panel-agent-chat">
@@ -520,6 +523,9 @@
         const agent_state_pollers = new Map();
         const agent_selected_files = new Map();
         const agent_tool_activity = new Map();
+        // ask_user cards shown while their agent was in the background:
+        // kept so opening the agent still offers the question.
+        const agent_ask_cards = new Map();
         const agent_github = new Map();
         const agent_github_busy = new Set();
         const agent_github_repos = new Map();
@@ -1150,6 +1156,13 @@
             render_agent_messages(state.messages);
             render_agent_todos(state.todos);
             render_agent_files(state.files, state.selected_files);
+            // A question a background task asked while another agent was
+            // open: show it now, so it can still be answered.
+            const pending_asks = agent_ask_cards.get(agent_id) || [];
+            const agent_box = document.querySelector(".agent-messages");
+            pending_asks.forEach(({card}) => {
+                if (card.isConnected) agent_box.append(card);
+            });
             document.getElementById("agent-run-status").textContent =
                 state.running
                     ? "Agent is running..."
@@ -1526,6 +1539,23 @@
                     if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
                 } else if (event.type === "context_window") {
                     if (current_agent_id === agent_id) updateAgentContext(event);
+                } else if (event.type === "ask_user") {
+                    // A running task hit an unclear detail: the question
+                    // card collects the answer, its POST feeds the
+                    // suspended ask_user tool run, and the task
+                    // continues with the answer.
+                    const askCard = buildAskUserCard(agent_id, event, "agent");
+                    if (current_agent_id === agent_id) {
+                        const box = document.querySelector(".agent-messages");
+                        box.append(askCard);
+                        askCard.scrollIntoView({block: "end"});
+                    } else {
+                        // Another agent asked: store it so switching to
+                        // that agent shows the pending question.
+                        const pending = agent_ask_cards.get(agent_id) || [];
+                        pending.push({event, card: askCard});
+                        agent_ask_cards.set(agent_id, pending.slice(-3));
+                    }
                 } else if (event.type === "tool_activity") {
                     updateAgentToolActivity(agent_id, event);
                 } else if (event.type === "task_status") {
@@ -4509,6 +4539,9 @@
                 ["docs", "Opening the file"],
                 ["page", "Reading it"],
             ], done: "File read"},
+            ask_user: {steps: [
+                ["user", "Asking you"],
+            ], done: "Answered"},
         };
 
         // One animated pipeline per running tool. The finished activity
@@ -4789,6 +4822,15 @@
                         bar.append(note, button);
                         assistantMessage.before(bar);
                         noteChatStatus("Connect Google to enable its tools.");
+                    } else if (event.type === "ask_user") {
+                        // The model is asking for one missing detail: the
+                        // card collects the answer, its POST feeds the
+                        // suspended ask_user tool run, and the reply
+                        // continues with the answer.
+                        const askCard = buildAskUserCard(chat_id, event, "chat");
+                        assistantMessage.before(askCard);
+                        askCard.scrollIntoView({block: "end"});
+                        noteChatStatus(event.question || "Asking you…");
                     } else if (event.type === "tool_activity") {
                         const card = upsertToolCard(chat_cards, event, {
                             fileHref: path => "/api/chat/"
@@ -5576,6 +5618,99 @@
 
      
 
+        // --- ask_user: the model asks, the user answers --------------
+        // When a request is unclear or confusing, the model calls
+        // ask_user: the run suspends, this card appears in the chat or
+        // agent window, and the POSTed answer becomes the tool result
+        // the run continues with. Works for both lanes — only the
+        // answer endpoint differs.
+
+        function buildAskUserCard(id, event, lane)
+        {
+            const card = document.createElement("div");
+            card.className = "ask-user-card";
+            const title = document.createElement("p");
+            title.className = "ask-user-title";
+            title.textContent = "The assistant needs one detail:";
+            const question = document.createElement("p");
+            question.className = "ask-user-question";
+            question.textContent = event.question || "";
+            card.append(title, question);
+            const options = Array.isArray(event.options) ? event.options : [];
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "ask-user-input";
+            input.placeholder = "Type your answer…";
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "ask-user-submit";
+            button.textContent = "Answer";
+            const row = document.createElement("div");
+            row.className = "ask-user-row";
+            row.append(input, button);
+            const submit = async () => {
+                const answer = input.value.trim();
+                if (!answer) {
+                    input.focus();
+                    return;
+                }
+                button.disabled = true;
+                const endpoint = lane === "chat"
+                    ? "/api/chat/" + encodeURIComponent(id) + "/answer"
+                    : "/api/agents/" + encodeURIComponent(id) + "/answer";
+                try {
+                    const response = await fetch(endpoint, {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({answer})
+                    });
+                    if (!response.ok) {
+                        throw new Error(
+                            await getErrorMessage(response, "Could not deliver the answer")
+                        );
+                    }
+                } catch (error) {
+                    button.disabled = false;
+                    input.value = answer;
+                    input.title = error.message || "Could not deliver the answer";
+                    input.classList.add("ask-user-error");
+                    return;
+                }
+                const done = document.createElement("div");
+                done.className = "ask-user-answered";
+                done.textContent = "You: " + answer;
+                card.replaceChildren(
+                    title, question, done
+                );
+            };
+            button.onclick = submit;
+            input.addEventListener("keydown", keydown => {
+                if (keydown.key === "Enter") {
+                    keydown.preventDefault();
+                    submit();
+                }
+            });
+            if (options.length) {
+                const pills = document.createElement("div");
+                pills.className = "ask-user-options";
+                options.forEach(option => {
+                    const pill = document.createElement("button");
+                    pill.type = "button";
+                    pill.className = "ask-user-option";
+                    pill.textContent = option;
+                    pill.onclick = () => {
+                        input.value = option;
+                        submit();
+                    };
+                    pills.append(pill);
+                });
+                card.append(pills);
+            }
+            card.append(row);
+            setTimeout(() => input.focus(), 50);
+            return card;
+        }
+
         // --- Share: a public read-only link for one chat or agent -------
         // Sharing creates a record in the database (create_share_chat);
         // the chat's uuid is the unguessable token in /share/{id}. Anyone
@@ -5678,6 +5813,183 @@
             if (event) event.preventDefault();
             if (!current_agent_id) return;
             await openShareDialog("agent", current_agent_id);
+        }
+
+        // --- MCP servers: connect any MCP server by URL --------------
+        // Added on the home page (composer, upload row, or Your Works):
+        // each server is contacted right away, its tool catalog joins
+        // the chat's tools under mcp__<server>__<tool> names, and the
+        // model calls them like any other tool.
+
+        function ensureMcpDialog()
+        {
+            let dialog = document.getElementById("mcp-dialog");
+            if (dialog) return dialog;
+            dialog = document.createElement("div");
+            dialog.id = "mcp-dialog";
+            dialog.className = "share-dialog";
+            dialog.hidden = true;
+            dialog.innerHTML = `
+                <div class="share-card mcp-card" role="dialog" aria-labelledby="mcp-title">
+                    <p class="share-card-title" id="mcp-title">MCP servers</p>
+                    <p class="share-card-note">Connect your own MCP server by URL — its tools join this chat (names like mcp__server__tool) and the assistant calls them like any other tool.</p>
+                    <div class="mcp-server-list" id="mcp-server-list"></div>
+                    <div class="mcp-add-row">
+                        <input type="text" id="mcp-name" placeholder="Name (e.g. my-server)" aria-label="MCP server name">
+                        <input type="text" id="mcp-url" placeholder="https://example.com/mcp" aria-label="MCP server URL">
+                        <button type="button" id="mcp-add">Add MCP server</button>
+                    </div>
+                    <p class="share-card-error" id="mcp-error" hidden></p>
+                    <button type="button" id="mcp-close">Close</button>
+                </div>`;
+            document.body.append(dialog);
+            dialog.addEventListener("click", event => {
+                if (event.target === dialog) dialog.hidden = true;
+            });
+            document.addEventListener("keydown", event => {
+                if (event.key === "Escape") dialog.hidden = true;
+            });
+            document.getElementById("mcp-close").onclick = () => {
+                dialog.hidden = true;
+            };
+            document.getElementById("mcp-add").onclick = () => {
+                addMcpServer().catch(console.error);
+            };
+            ["mcp-name", "mcp-url"].forEach(id => {
+                const field = document.getElementById(id);
+                field.addEventListener("keydown", event => {
+                    if (event.key === "Enter") {
+                        event.preventDefault();
+                        addMcpServer().catch(console.error);
+                    }
+                });
+            });
+            return dialog;
+        }
+
+        function renderMcpServers(servers)
+        {
+            const list = document.getElementById("mcp-server-list");
+            const error = document.getElementById("mcp-error");
+            error.hidden = true;
+            list.replaceChildren();
+            if (!servers.length) {
+                const empty = document.createElement("p");
+                empty.className = "mcp-empty";
+                empty.textContent = "No MCP servers connected yet.";
+                list.append(empty);
+                return;
+            }
+            servers.forEach(server => {
+                const row = document.createElement("div");
+                row.className = "mcp-server-row";
+                const info = document.createElement("div");
+                info.className = "mcp-server-info";
+                const name = document.createElement("span");
+                name.className = "mcp-server-name";
+                name.textContent = server.name;
+                const url = document.createElement("span");
+                url.className = "mcp-server-url";
+                url.textContent = server.url;
+                url.title = server.url;
+                info.append(name, url);
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.className = "mcp-server-remove";
+                remove.textContent = "Remove";
+                remove.onclick = () => {
+                    removeMcpServer(server.name).catch(console.error);
+                };
+                row.append(info, remove);
+                list.append(row);
+            });
+        }
+
+        async function loadMcpServers()
+        {
+            const response = await fetch("/api/mcp_servers");
+            if (!response.ok) {
+                throw new Error(
+                    await getErrorMessage(response, "Could not load MCP servers")
+                );
+            }
+            const data = await response.json();
+            renderMcpServers(data.servers || []);
+            return data.servers || [];
+        }
+
+        async function addMcpServer()
+        {
+            const name = document.getElementById("mcp-name");
+            const url = document.getElementById("mcp-url");
+            const error = document.getElementById("mcp-error");
+            const button = document.getElementById("mcp-add");
+            error.hidden = true;
+            button.disabled = true;
+            button.textContent = "Connecting…";
+            try {
+                const response = await fetch("/api/mcp_servers", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        name: name.value.trim(),
+                        url: url.value.trim()
+                    })
+                });
+                if (!response.ok) {
+                    throw new Error(
+                        await getErrorMessage(response, "Could not connect")
+                    );
+                }
+                const data = await response.json();
+                renderMcpServers(data.servers || []);
+                name.value = "";
+                url.value = "";
+                if (data.added && typeof data.added.tools === "number") {
+                    error.textContent =
+                        `Connected — ${data.added.tools} tool(s) now available in this chat.`;
+                    error.hidden = false;
+                }
+            } catch (err) {
+                error.textContent = err.message || "Could not connect";
+                error.hidden = false;
+            } finally {
+                button.disabled = false;
+                button.textContent = "Add MCP server";
+            }
+        }
+
+        async function removeMcpServer(name)
+        {
+            const error = document.getElementById("mcp-error");
+            error.hidden = true;
+            try {
+                const response = await fetch(
+                    "/api/mcp_servers/" + encodeURIComponent(name),
+                    {method: "DELETE"}
+                );
+                if (!response.ok) {
+                    throw new Error(
+                        await getErrorMessage(response, "Could not remove")
+                    );
+                }
+                const data = await response.json();
+                renderMcpServers(data.servers || []);
+            } catch (err) {
+                error.textContent = err.message || "Could not remove";
+                error.hidden = false;
+            }
+        }
+
+        function openMcpDialog()
+        {
+            const dialog = ensureMcpDialog();
+            dialog.hidden = false;
+            loadMcpServers().catch(err => {
+                const error = document.getElementById("mcp-error");
+                error.textContent = err.message || "Could not load MCP servers";
+                error.hidden = false;
+            });
         }
 
         // The home screen fills the empty main area until a chat or agent
