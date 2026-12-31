@@ -4434,44 +4434,44 @@ def _parse_recommendations(raw: str) -> list[str]:
     return cleaned
 
 
-@app.post("/api/recommend")
-async def recommend_follow_ups(req: RecommendRequest, request: Request):
-    """Two clickable follow-up suggestions for the chat and agent runs.
+# @app.post("/api/recommend")
+# async def recommend_follow_ups(req: RecommendRequest, request: Request):
+#     """Two clickable follow-up suggestions for the chat and agent runs.
 
-    The reply goes to whichever LLM lane serves this user (their saved
-    BYOK pool or TAUT's own configured key); a failure is a 502 so the
-    frontend can simply skip rendering the pills.
-    """
-    email = request.session.get("email")
-    if not email:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if not req.response.strip():
-        raise HTTPException(status_code=400, detail="Response cannot be empty")
+#     The reply goes to whichever LLM lane serves this user (their saved
+#     BYOK pool or TAUT's own configured key); a failure is a 502 so the
+#     frontend can simply skip rendering the pills.
+#     """
+#     email = request.session.get("email")
+#     if not email:
+#         raise HTTPException(status_code=401, detail="Not authenticated")
+#     if not req.response.strip():
+#         raise HTTPException(status_code=400, detail="Response cannot be empty")
 
-    client, _manager = _user_llm_lane(email)
-    conversation = (
-        f"User prompt:\n{req.prompt.strip()[:2000]}\n\n"
-        f"Assistant reply:\n{req.response.strip()[:4000]}"
-    )
-    try:
-        completion = await client.create_completion(
-            model=client.model,
-            messages=[
-                {"role": "system", "content": RECOMMEND_SYSTEM_PROMPT},
-                {"role": "user", "content": conversation},
-            ],
-            reasoning_effort="low",
-        )
-        raw = completion.choices[0].message.content
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=str(exc) or "Could not generate follow-ups",
-        ) from exc
-    picks = _parse_recommendations(raw)
-    if not picks:
-        raise HTTPException(status_code=502, detail="Could not generate follow-ups")
-    return {"recommendations": picks}
+#     client, _manager = _user_llm_lane(email)
+#     conversation = (
+#         f"User prompt:\n{req.prompt.strip()[:2000]}\n\n"
+#         f"Assistant reply:\n{req.response.strip()[:4000]}"
+#     )
+#     try:
+#         completion = await client.create_completion(
+#             model=client.model,
+#             messages=[
+#                 {"role": "system", "content": RECOMMEND_SYSTEM_PROMPT},
+#                 {"role": "user", "content": conversation},
+#             ],
+#             reasoning_effort="low",
+#         )
+#         raw = completion.choices[0].message.content
+#     except Exception as exc:
+#         raise HTTPException(
+#             status_code=502,
+#             detail=str(exc) or "Could not generate follow-ups",
+#         ) from exc
+#     picks = _parse_recommendations(raw)
+#     if not picks:
+#         raise HTTPException(status_code=502, detail="Could not generate follow-ups")
+#     return {"recommendations": picks}
 
 
 # --- Topic images (the chat tab's image side worker) ----------------------
