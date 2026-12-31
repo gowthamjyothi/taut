@@ -79,5 +79,32 @@ class HomePageRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('addEventListener("message"', html)
 
 
+class ToolDemoRouteTests(unittest.IsolatedAsyncioTestCase):
+    """The /tool-demo design reference for the tool cards."""
+
+    async def test_signed_out_visitors_get_the_login_page(self):
+        response = await server_module.tool_demo_page(_fake_request())
+        self.assertTrue(str(response.path).endswith("auth.html"))
+
+    async def test_signed_in_users_get_the_demo_page(self):
+        response = await server_module.tool_demo_page(
+            _fake_request({"email": "octo@example.com"})
+        )
+        self.assertTrue(str(response.path).endswith("tool-demo.html"))
+
+    def test_the_demo_uses_the_real_icon_assets(self):
+        html = (server_module.FRONTEND_DIR / "tool-demo.html").read_text(encoding="utf-8")
+        # Google steps wear the real product marks from /icons, the same
+        # files the app's tool cards render.
+        self.assertIn("icons/google.png", html)
+        self.assertIn("icons/gmail.png", html)
+        self.assertIn("icons/calendar.png", html)
+        for logo in ("google", "gmail", "calendar", "tasks", "docs"):
+            self.assertTrue(
+                (server_module.FRONTEND_DIR / "icons" / f"{logo}.png").exists(),
+                f"icons/{logo}.png is missing",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3194,3 +3194,187 @@ main {
 .agent-thinking-body .mail-body {
     max-height: 90px;
 }
+
+/* Real product logos in the card heads (served from /icons). */
+.card-logo,
+.card-favicon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    object-fit: contain;
+}
+
+.mail-head .card-logo {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+}
+
+/* The flow pipeline that plays while a tool runs: nodes light up in
+   turn along a running wire (the home page demo's flow), the active
+   node pulses, done nodes fill, and the last step keeps pulsing until
+   the real completion event swaps in the finished card. */
+.flow-card {
+    padding: 12px 14px 11px;
+}
+
+.flow-track {
+    display: flex;
+    align-items: center;
+}
+
+.flow-node {
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border: 1px solid #33373f;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    color: #5b6774;
+    transition: color 0.3s ease, border-color 0.3s ease,
+        background 0.3s ease, transform 0.3s ease;
+}
+
+.flow-node svg {
+    width: 18px;
+    height: 18px;
+}
+
+.flow-node img {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+    border-radius: 3px;
+    opacity: 0.35;
+    transition: opacity 0.3s ease;
+}
+
+.flow-node.on {
+    color: #e8eef5;
+    border-color: #e8eef5;
+    animation: flow-pulse 1s ease infinite;
+}
+
+.flow-node.on img {
+    opacity: 1;
+}
+
+.flow-node.done {
+    color: #12151a;
+    border-color: #e8eef5;
+    background: #e8eef5;
+}
+
+.flow-node.done img {
+    opacity: 1;
+}
+
+.wire {
+    flex: 1;
+    min-width: 10px;
+    height: 2px;
+    background: #2a2f38;
+    position: relative;
+    overflow: hidden;
+}
+
+.wire.on::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    width: 40%;
+    height: 100%;
+    background: #e8eef5;
+    animation: wire-run 0.7s linear infinite;
+}
+
+.wire.done {
+    background: #e8eef5;
+}
+
+.flow-label {
+    margin: 10px 0 0;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: #8d99a8;
+}
+
+/* The animated ellipsis that follows the running step's name. */
+.flow-label.waiting::after {
+    content: "...";
+    display: inline-block;
+    width: 0;
+    overflow: hidden;
+    vertical-align: bottom;
+    animation: flow-dots 1.2s steps(4, end) infinite;
+}
+
+.flow-label.ok {
+    color: #6fd08c;
+}
+
+.flow-label.fail {
+    color: #ff7b72;
+}
+
+.flow-summary {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #c2cdda;
+    overflow-wrap: anywhere;
+}
+
+@keyframes flow-pulse {
+    50% { transform: scale(1.12); }
+}
+
+@keyframes wire-run {
+    from { left: -40%; }
+    to { left: 100%; }
+}
+
+@keyframes flow-dots {
+    to { width: 1.1em; }
+}
+
+/* Inside the agent Thinking disclosure the same pipeline renders in a
+   compact form, like the other cards. */
+.agent-thinking-body .flow-card {
+    padding: 9px 10px 8px;
+}
+
+.agent-thinking-body .flow-node {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+}
+
+.agent-thinking-body .flow-node svg {
+    width: 15px;
+    height: 15px;
+}
+
+.agent-thinking-body .flow-node img {
+    width: 16px;
+    height: 16px;
+}
+
+.agent-thinking-body .flow-label {
+    margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .flow-node.on,
+    .wire.on::after,
+    .flow-label.waiting::after {
+        animation: none;
+    }
+
+    .flow-label.waiting::after {
+        width: 1.1em;
+    }
+}

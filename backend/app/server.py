@@ -889,6 +889,10 @@ app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 # The shared markdown renderer (/js/markdown.js) is loaded by the app and
 # by the public share page, so a response renders identically in both.
 app.mount("/js", StaticFiles(directory=FRONTEND_DIR / "js"), name="js")
+# Official Google product marks (Gmail, the G, Calendar, Docs, Tasks) the
+# tool cards and flow pipelines render; mounted read-only like /css and
+# /js so the share page resolves them too.
+app.mount("/icons", StaticFiles(directory=FRONTEND_DIR / "icons"), name="icons")
 
 
 @app.on_event("startup")
@@ -1047,6 +1051,18 @@ async def home_page(request: Request):
     if not request.session.get("email"):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "home.html")
+
+
+# The tool-renderer design reference: the flow pipelines, source
+# stacks, mail cards, and file rows the app's tool cards follow —
+# served with its real /icons logos so the demo renders exactly like
+# the live cards.
+@app.get("/tool-demo")
+@app.get("/tool-demo.html")
+async def tool_demo_page(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "tool-demo.html")
 
 @app.get("/dashboard")
 @app.get("/dashboard.html")

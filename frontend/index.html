@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=12" />
+    <link rel="stylesheet" href="/css/styles.css?v=13" />
     <script src="/js/markdown.js?v=1"></script>
 </head>
 <body>
@@ -4019,7 +4019,36 @@
             calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4m8-4v4"></path></svg>',
             check: '<svg viewBox="0 0 24 24" class="mail-tick" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>',
             task: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7l2 2 4-4"></path><path d="M4 17l2 2 4-4"></path><path d="M13 8h7M13 18h7"></path></svg>',
+            // Flow-only action icons (the home page demo's set).
+            link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7H7a5 5 0 0 0 0 10h2M15 7h2a5 5 0 0 1 0 10h-2M8 12h8"></path></svg>',
+            pen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-5L16 4l4 4L9 19zM13 7l4 4"></path></svg>',
+            user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c1-5 15-5 16 0"></path></svg>',
+            send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3 3 11l7 3 3 7zM10 14l11-11"></path></svg>',
+            page: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"></path></svg>',
         };
+
+        // The real product marks (Google's official icons under
+        // /icons) every Google step wears — the demo home page's
+        // icons folder, now served by the backend.
+        const CARD_LOGOS = {
+            google: "/icons/google.png",
+            gmail: "/icons/gmail.png",
+            calendar: "/icons/calendar.png",
+            tasks: "/icons/tasks.png",
+            docs: "/icons/docs.png",
+        };
+
+        function cardLogo(name, size = 14)
+        {
+            const img = document.createElement("img");
+            img.className = "card-logo";
+            img.alt = "";
+            img.decoding = "async";
+            img.width = size;
+            img.height = size;
+            img.src = CARD_LOGOS[name] || "";
+            return img;
+        }
 
         function cardIcon(name, extraClass = "")
         {
@@ -4082,7 +4111,7 @@
             card.className = "tool-card sources-card";
             const head = document.createElement("div");
             head.className = "sources-head";
-            head.append(cardIcon("search"));
+            head.append(cardLogo("google", 16));
             const label = document.createElement("span");
             label.textContent = "Searched the web";
             head.append(label);
@@ -4191,7 +4220,7 @@
             card.className = "tool-card mail-card" + (sent ? " sent" : "");
             const head = document.createElement("div");
             head.className = "mail-head";
-            head.append(cardIcon("mail"));
+            head.append(cardLogo("gmail", 18));
             const label = document.createElement("span");
             label.textContent = entry.name === "gmail_reply" ? "Reply" : "Email";
             head.append(label);
@@ -4280,7 +4309,24 @@
             if (!url) return null;
             const card = document.createElement("div");
             card.className = "tool-card line-card";
-            card.append(cardIcon("globe"));
+            // The opened page wears its own favicon, with the globe
+            // line icon as the fallback when it cannot load.
+            const readHost = cardHost(url);
+            if (readHost) {
+                const favicon = document.createElement("img");
+                favicon.className = "card-favicon";
+                favicon.alt = "";
+                favicon.width = 14;
+                favicon.height = 14;
+                favicon.loading = "lazy";
+                favicon.referrerPolicy = "no-referrer";
+                favicon.src = "https://www.google.com/s2/favicons?domain="
+                    + encodeURIComponent(readHost) + "&sz=64";
+                favicon.onerror = () => favicon.replaceWith(cardIcon("globe"));
+                card.append(favicon);
+            } else {
+                card.append(cardIcon("globe"));
+            }
             const label = document.createElement("span");
             label.textContent = "Opened";
             card.append(label);
@@ -4316,7 +4362,7 @@
             const card = document.createElement("div");
             card.className = "tool-card line-card";
             if (entry.name === "tasks_create") {
-                card.append(cardIcon("task"));
+                card.append(cardLogo("tasks", 15));
                 card.append(document.createTextNode("Task created — "));
                 const bold = document.createElement("b");
                 bold.textContent = title;
@@ -4329,7 +4375,7 @@
                 }
                 return card;
             }
-            card.append(cardIcon("calendar"));
+            card.append(cardLogo("calendar", 15));
             card.append(document.createTextNode("Event created — "));
             const bold = document.createElement("b");
             bold.textContent = title;
@@ -4342,6 +4388,197 @@
                 sub.textContent = when;
                 card.append(sub);
             }
+            return card;
+        }
+
+        // --- Flow pipelines: what plays while a tool runs -----------
+        // The home page demo's animated pipeline: nodes light up in turn
+        // along a running wire, Google steps wear their real product
+        // logos, and the last step keeps pulsing until the tool's real
+        // completion event swaps in the finished card. Steps are
+        // [logo-or-icon, label]; a logo key (google, gmail, ...) renders
+        // the real mark, anything else the line icon set above.
+        const TOOL_FLOWS = {
+            web_search: {steps: [
+                ["link", "Connecting to web search"],
+                ["google", "Searching"],
+                ["page", "Reading results"],
+            ], done: "Results ready"},
+            browser_search: {steps: [
+                ["link", "Connecting to web search"],
+                ["google", "Searching"],
+                ["page", "Reading results"],
+            ], done: "Results ready"},
+            web_read: {steps: [
+                ["globe", "Opening the page"],
+                ["page", "Reading the webpage"],
+            ], done: "Page read"},
+            browser_navigate: {steps: [
+                ["globe", "Opening the page"],
+                ["page", "Reading the webpage"],
+            ], done: "Page read"},
+            browser_open: {steps: [
+                ["globe", "Opening the page"],
+                ["page", "Reading the webpage"],
+            ], done: "Page read"},
+            gmail_send: {steps: [
+                ["google", "Connecting to Google"],
+                ["gmail", "Opening Gmail"],
+                ["user", "Checking recipients"],
+                ["send", "Sending"],
+                ["check", "Confirming"],
+            ], done: "Email sent"},
+            gmail_reply: {steps: [
+                ["google", "Connecting to Google"],
+                ["gmail", "Opening Gmail"],
+                ["user", "Checking recipients"],
+                ["send", "Sending"],
+                ["check", "Confirming"],
+            ], done: "Reply sent"},
+            browser_gmail_send: {steps: [
+                ["google", "Connecting to Google"],
+                ["gmail", "Opening Gmail"],
+                ["user", "Checking recipients"],
+                ["send", "Sending"],
+                ["check", "Confirming"],
+            ], done: "Email sent"},
+            gmail_search: {steps: [
+                ["google", "Connecting to Google"],
+                ["gmail", "Searching your inbox"],
+            ], done: "Results ready"},
+            gmail_read: {steps: [
+                ["google", "Connecting to Google"],
+                ["gmail", "Reading the message"],
+            ], done: "Message read"},
+            calendar_list_events: {steps: [
+                ["google", "Connecting to Google"],
+                ["calendar", "Checking your Calendar"],
+            ], done: "Events ready"},
+            calendar_create_event: {steps: [
+                ["google", "Connecting to Google"],
+                ["calendar", "Adding to your Calendar"],
+                ["check", "Saving the event"],
+            ], done: "Event added"},
+            tasks_create: {steps: [
+                ["google", "Connecting to tasks"],
+                ["pen", "Writing the task"],
+                ["task", "Saving"],
+            ], done: "Task added"},
+            tasks_complete: {steps: [
+                ["google", "Connecting to tasks"],
+                ["check", "Marking complete"],
+            ], done: "Task completed"},
+            create_file: {steps: [
+                ["pen", "Writing content"],
+                ["docs", "Creating the file"],
+                ["check", "Saving"],
+            ], done: "File created"},
+            write_file: {steps: [
+                ["pen", "Writing content"],
+                ["docs", "Creating the file"],
+                ["check", "Saving"],
+            ], done: "File created"},
+            edit_file: {steps: [
+                ["pen", "Writing changes"],
+                ["docs", "Updating the file"],
+                ["check", "Saving"],
+            ], done: "File updated"},
+            patch_file: {steps: [
+                ["pen", "Writing changes"],
+                ["docs", "Updating the file"],
+                ["check", "Saving"],
+            ], done: "File updated"},
+            apply_patch: {steps: [
+                ["pen", "Writing changes"],
+                ["docs", "Updating the file"],
+                ["check", "Saving"],
+            ], done: "File updated"},
+            write_selected: {steps: [
+                ["pen", "Writing changes"],
+                ["docs", "Updating the file"],
+                ["check", "Saving"],
+            ], done: "File updated"},
+            delete_file: {steps: [
+                ["docs", "Removing the file"],
+                ["check", "Deleting"],
+            ], done: "File deleted"},
+        };
+
+        // One animated pipeline per running tool. The finished activity
+        // replaces it with the tool's own card (mail, sources, file), so
+        // the pipeline is pure live feedback — except for tools without
+        // a card (inbox searches, calendar listings), which keep the
+        // all-done pipeline and a one-line summary.
+        function buildFlowCard(entry)
+        {
+            const flow = TOOL_FLOWS[entry.name];
+            if (!flow) return null;
+            const finished = entry.status === "completed"
+                || entry.status === "error";
+            const failed = entry.status === "error";
+            const card = document.createElement("div");
+            card.className = "tool-card flow-card"
+                + (finished ? (failed ? " failed" : " done") : "");
+            const track = document.createElement("div");
+            track.className = "flow-track";
+            const label = document.createElement("p");
+            label.className = "flow-label";
+            label.setAttribute("aria-live", "polite");
+            const nodes = [];
+            const wires = [];
+            flow.steps.forEach(([icon], i) => {
+                if (i) {
+                    const wire = document.createElement("div");
+                    wire.className = "wire";
+                    wires.push(wire);
+                    track.append(wire);
+                }
+                const node = document.createElement("div");
+                node.className = "flow-node";
+                if (CARD_LOGOS[icon]) {
+                    const img = document.createElement("img");
+                    img.alt = "";
+                    img.decoding = "async";
+                    img.src = CARD_LOGOS[icon];
+                    node.append(img);
+                } else {
+                    node.innerHTML = CARD_ICONS[icon] || "";
+                }
+                nodes.push(node);
+                track.append(node);
+            });
+            card.append(track, label);
+            if (finished) {
+                nodes.forEach(node => node.classList.add("done"));
+                wires.forEach(wire => wire.classList.add("done"));
+                label.textContent = (failed ? "✕ " : "✓ ") + flow.done;
+                label.classList.add(failed ? "fail" : "ok");
+                if (!TOOL_CARD_KINDS[entry.name]) {
+                    const summary = document.createElement("div");
+                    summary.className = "flow-summary";
+                    summary.textContent = entry.target || "";
+                    if (summary.textContent) card.append(summary);
+                }
+                return card;
+            }
+            let step = 0;
+            nodes[0].classList.add("on");
+            label.classList.add("waiting");
+            label.textContent = flow.steps[0][1];
+            const advance = () => {
+                if (!card.isConnected) {
+                    clearInterval(timer);
+                    return;
+                }
+                if (step >= nodes.length - 1) return;
+                nodes[step].classList.replace("on", "done");
+                wires[step].className = "wire done";
+                step += 1;
+                wires[step - 1].className = "wire on";
+                nodes[step].classList.add("on");
+                label.textContent = flow.steps[step][1];
+            };
+            const timer = setInterval(advance, 900);
             return card;
         }
 
@@ -4366,12 +4603,17 @@
         };
 
         // One card per tool run, or null for tools without a rendering
-        // (those keep their plain chip in the activity log).
+        // (those keep their plain chip in the activity log). While a
+        // tool runs its animated pipeline plays; the finished activity
+        // swaps in the tool's own card, or the done pipeline itself for
+        // tools that have none (inbox searches, calendar listings).
         function buildToolCard(entry, context = {}, keepIndex = 0)
         {
             if (!entry || typeof entry.name !== "string") return null;
             const kind = TOOL_CARD_KINDS[entry.name];
-            if (!kind) return null;
+            const flow = TOOL_FLOWS[entry.name];
+            if (!kind && !flow) return null;
+            if (flow && entry.status === "running") return buildFlowCard(entry);
             if (kind === "sources") return buildSourcesCard(entry, keepIndex);
             if (kind === "mail") return buildMailCard(entry);
             if (kind === "file") {
@@ -4379,6 +4621,7 @@
             }
             if (kind === "read") return buildReadCard(entry);
             if (kind === "google") return buildGoogleObjectCard(entry);
+            if (flow) return buildFlowCard(entry);
             return null;
         }
 

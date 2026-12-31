@@ -10,7 +10,7 @@
      for an agent, its workspace files too. The app's own markdown
      renderer (/js/markdown.js) renders the responses exactly like in
      the chat, and no element here can write anything. -->
-<link rel="stylesheet" href="/css/styles.css?v=12">
+<link rel="stylesheet" href="/css/styles.css?v=13">
 <script src="/js/markdown.js?v=1"></script>
 <style>
 :root{color-scheme:dark}
@@ -255,6 +255,27 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         return span;
     }
 
+    // The real product marks (served from /icons, like the app) every
+    // Google-related card head wears.
+    var LOGOS = {
+        google: "/icons/google.png",
+        gmail: "/icons/gmail.png",
+        calendar: "/icons/calendar.png",
+        tasks: "/icons/tasks.png"
+    };
+
+    function logoImg(name, size)
+    {
+        var img = document.createElement("img");
+        img.className = "card-logo";
+        img.alt = "";
+        img.decoding = "async";
+        img.width = size;
+        img.height = size;
+        img.src = LOGOS[name] || "";
+        return img;
+    }
+
     function safeUrl(url)
     {
         try {
@@ -291,7 +312,7 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         card.className = "tool-card sources-card";
         var head = document.createElement("div");
         head.className = "sources-head";
-        head.append(iconSpan("search"));
+        head.append(logoImg("google", 16));
         head.append(document.createTextNode("Searched the web"));
         var query = (entry.args && entry.args.query)
             || (entry.result && entry.result.query) || "";
@@ -381,7 +402,7 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         card.className = "tool-card mail-card" + (sent ? " sent" : "");
         var head = document.createElement("div");
         head.className = "mail-head";
-        head.append(iconSpan("mail"));
+        head.append(logoImg("gmail", 18));
         head.append(document.createTextNode(
             entry.name === "gmail_reply" ? "Reply" : "Email"
         ));
@@ -465,7 +486,7 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
             if (!title) return null;
             var card = document.createElement("div");
             card.className = "tool-card line-card";
-            card.append(iconSpan(entry.name === "tasks_create" ? "task" : "calendar"));
+            card.append(logoImg(entry.name === "tasks_create" ? "tasks" : "calendar", 15));
             card.append(document.createTextNode(
                 entry.name === "tasks_create" ? "Task created \u2014 "
                     : "Event created \u2014 "
@@ -490,7 +511,24 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         if (!url) return null;
         var readCard = document.createElement("div");
         readCard.className = "tool-card line-card";
-        readCard.append(iconSpan("globe"));
+        // The opened page wears its own favicon, with the globe line
+        // icon as the fallback.
+        var host = hostOf(url);
+        if (host) {
+            var favicon = document.createElement("img");
+            favicon.className = "card-favicon";
+            favicon.alt = "";
+            favicon.loading = "lazy";
+            favicon.referrerPolicy = "no-referrer";
+            favicon.width = 14;
+            favicon.height = 14;
+            favicon.src = "https://www.google.com/s2/favicons?domain="
+                + encodeURIComponent(host) + "&sz=64";
+            favicon.onerror = function () { favicon.replaceWith(iconSpan("globe")); };
+            readCard.append(favicon);
+        } else {
+            readCard.append(iconSpan("globe"));
+        }
         readCard.append(document.createTextNode("Opened "));
         var href = safeUrl(url);
         if (href) {
