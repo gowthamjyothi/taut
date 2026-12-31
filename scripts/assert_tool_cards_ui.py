@@ -44,12 +44,17 @@ def main() -> int:
             check("five cards rendered", cards.count() == 5)
 
             mail_sent = page.locator(".mail-card.sent").first
-            mail_sending = page.locator(".mail-card:not(.sent)").first
             check("sent mail shows tick", mail_sent.locator(".mail-tick").count() == 1)
             check("sent mail says Sent",
                   "Sent" in mail_sent.locator(".mail-status").inner_text())
-            check("sending mail shows spinner",
-                  mail_sending.locator(".spinner").count() == 1)
+            # A running gmail_send renders its animated flow pipeline
+            # (the live pipeline replaced the old static mail spinner).
+            # The label is uppercased by CSS, so compare case-insensitively.
+            sending_flow = page.locator(".flow-card:not(.done)").first
+            sending_label = sending_flow.locator(".flow-label").inner_text().lower()
+            check("sending mail runs the flow pipeline",
+                  sending_flow.locator(".flow-node").count() >= 3
+                  and "connecting" in sending_label)
             check("mail to row", "kartik@example.com"
                   in mail_sent.locator(".mail-to").inner_text())
             check("mail subject", "Demo moved"
@@ -91,19 +96,36 @@ def main() -> int:
                 ".file-download").get_attribute("href")
                 == "/api/chat/demo/file/README.md")
 
-            # Response flows on the background: no bubble.
+            # Response rides in its own black bubble (the .text spec):
+            # black glass, a solid white rim, a soft glow.
             bubble = page.locator(".assistant-message").first
             bg = bubble.evaluate("el => getComputedStyle(el).backgroundImage")
             color = bubble.evaluate("el => getComputedStyle(el).backgroundColor")
-            border = bubble.evaluate("el => getComputedStyle(el).borderTopWidth")
-            check("response has no bubble", bg == "none"
-                  and color in ("rgba(0, 0, 0, 0)", "transparent")
-                  and border == "0px")
+            border = bubble.evaluate(
+                "el => getComputedStyle(el).borderTopWidth + ' ' "
+                "+ getComputedStyle(el).borderTopColor"
+            )
+            shadow = bubble.evaluate("el => getComputedStyle(el).boxShadow")
+            check(
+                "response is a black bubble with white rim",
+                bg == "none"
+                and color == "rgb(0, 0, 0)"
+                and border == "2px rgb(255, 255, 255)"
+                and shadow != "none",
+            )
 
-            # User bubble keeps its background.
+            # User bubble: the .user spec — black glass, white rim, glow.
             user = page.locator(".user-message").first
             user_bg = user.evaluate("el => getComputedStyle(el).backgroundColor")
-            check("user bubble keeps background", user_bg.startswith("rgb(52"))
+            user_border = user.evaluate(
+                "el => getComputedStyle(el).borderTopWidth + ' ' "
+                "+ getComputedStyle(el).borderTopColor"
+            )
+            check(
+                "user bubble is black with white rim",
+                user_bg == "rgb(0, 0, 0)"
+                and user_border == "2px rgb(255, 255, 255)",
+            )
 
             # Share link: plain text on the far right of the tab bar.
             share = page.locator(".share-link").first

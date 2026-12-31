@@ -38,6 +38,7 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "create_file": ("path",),
     "edit_file": ("path",),
     "patch_file": ("path",),
+    "read_file": ("path",),
     # Agent workspace file tools
     "write_file": ("path",),
     "apply_patch": ("path",),
@@ -58,6 +59,9 @@ _TOOL_RESULT_KEYS: dict[str, tuple[str, ...]] = {
     "create_file": ("path", "bytes", "created"),
     "edit_file": ("path", "updated"),
     "patch_file": ("path", "updated", "hunks_applied"),
+    # read_file's result carries the file's content for the MODEL only;
+    # the card gets the path alone, never the content.
+    "read_file": ("path",),
     "write_file": ("path",),
     "apply_patch": ("path",),
     "delete_file": ("path",),

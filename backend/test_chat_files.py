@@ -7,6 +7,7 @@ GET /api/chat/{chat_id}/files, .../file/{path}, and .../files.zip while
 a `files` SSE event keeps the frontend's Files tab live.
 """
 
+import asyncio
 import io
 import json
 import unittest
@@ -159,6 +160,32 @@ class ChatFileToolTests(unittest.IsolatedAsyncioTestCase):
             "<html>\n<body>hello</body>\n<title>New</title>\n</html>\n",
         )
 
+    async def test_read_file_returns_uploaded_or_created_content(self):
+        server_module._CHAT_FILES[CHAT_ID] = {
+            "notes.txt": "line one\nline two\n",
+            "big.txt": "x" * 9000,
+        }
+        result = await server_module.run_chat_tool(
+            CHAT_ID, "read_file", {"path": "notes.txt"},
+        )
+        self.assertEqual(
+            result,
+            {"path": "notes.txt", "content": "line one\nline two\n"},
+        )
+        # Huge files come back truncated instead of flooding the prompt.
+        big = await server_module.run_chat_tool(
+            CHAT_ID, "read_file", {"path": "big.txt"},
+        )
+        self.assertEqual(len(big["content"]), 8000 + len("\n… (truncated; file 'big.txt' is longer)"))
+        self.assertIn("truncated", big["content"])
+
+    async def test_read_file_missing_path_errors(self):
+        with self.assertRaises(ValueError) as ctx:
+            await server_module.run_chat_tool(
+                CHAT_ID, "read_file", {"path": "ghost.txt"},
+            )
+        self.assertIn("not in the chat workspace", str(ctx.exception))
+
     async def test_edit_file_requires_existing_unique_match(self):
         with self.assertRaises(ValueError):
             await server_module.run_chat_tool(CHAT_ID, "edit_file", {
@@ -296,6 +323,23 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
             )
         return _sse_events(body)
 
+    async def test_uploaded_files_are_named_in_the_system_prompt(self):
+        # The composer's 📎 upload lands in the chat file workspace; the
+        # next message's system prompt names the files so the model can
+        # reach for read_file on them.
+        server_module._CHAT_FILES[CHAT_ID] = {"notes.txt": "meeting at 9"}
+        llm = FakeChatLLM([FakeStream([_content_chunk("Read your notes.")])])
+        table = FakeChatTable()
+
+        await self._run_chat(llm, table)
+
+        system_prompt = llm.requests[0]["messages"][0]["content"]
+        self.assertIn("notes.txt", system_prompt)
+        self.assertIn("read_file", system_prompt)
+        self.assertTrue(
+            system_prompt.startswith(server_module.CHAT_SYSTEM_PROMPT)
+        )
+
     async def test_builds_files_and_delivers_them_over_sse(self):
         llm = FakeChatLLM([
             FakeStream([
@@ -320,30 +364,36 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
         for tool in ("create_file", "edit_file", "patch_file"):
             self.assertIn(tool, server_module.CHAT_SYSTEM_PROMPT)
         # Status, the activity pair (running + completed with the card
-        # payload), and the fresh file list arrive per tool, while the run
-        # is still streaming.
+        # payload), the past-tense status, and the fresh file list arrive
+        # per tool, while the run is still streaming.
         self.assertEqual(
             [event["type"] for event in events],
             [
-                "status", "tool_activity", "tool_activity", "files",
-                "status", "tool_activity", "tool_activity", "files",
+                "status", "tool_activity", "tool_activity", "status", "files",
+                "status", "tool_activity", "tool_activity", "status", "files",
                 "delta", "complete",
             ],
         )
         self.assertEqual(events[0]["text"], "Creating file...")
+        self.assertEqual(events[3]["text"], "Created the file.")
+        self.assertTrue(events[3]["done"])
         self.assertEqual(events[1]["name"], "create_file")
         self.assertEqual(events[1]["args"], {"path": "index.html"})
         self.assertEqual(events[2]["status"], "completed")
         self.assertEqual(events[2]["result"]["path"], "index.html")
         self.assertEqual(events[2]["result"]["bytes"], len("<h1>Hi</h1>"))
         self.assertEqual(
-            [file["path"] for file in events[3]["files"]],
+            [file["path"] for file in events[4]["files"]],
             ["index.html"],
         )
         self.assertEqual(
-            [file["path"] for file in events[7]["files"]],
+            [file["path"] for file in events[9]["files"]],
             ["index.html", "css/style.css"],
         )
+        # The second tool's live and finished statuses.
+        self.assertEqual(events[5]["text"], "Creating file...")
+        self.assertEqual(events[8]["text"], "Created the file.")
+        self.assertTrue(events[8]["done"])
         # The model's round two saw both tool results in order.
         tool_messages = [
             message
@@ -400,6 +450,95 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("error", json.loads(tool_message["content"]))
         self.assertEqual(server_module.chat_file_list(CHAT_ID), [])
+
+
+class FakeUpload:
+    """The UploadFile shape upload_chat_files needs: a filename plus an
+    async read() of the raw bytes."""
+
+    def __init__(self, filename, payload):
+        self.filename = filename
+        self._payload = payload
+
+    async def read(self):
+        return self._payload
+
+
+class ChatUploadEndpointTests(unittest.TestCase):
+    def setUp(self):
+        server_module._CHAT_FILES.clear()
+
+    def test_uploads_store_text_files_for_the_model_to_read(self):
+        table = FakeChatTable()
+        with patch.object(server_module, "sup", _fake_sup(table)):
+            result = asyncio.run(server_module.upload_chat_files(
+                CHAT_ID, _fake_request(),
+                files=[
+                    FakeUpload("notes.txt", b"hello world"),
+                    FakeUpload("data/tab.tsv", b"a\tb"),
+                ],
+            ))
+        self.assertEqual(
+            result["uploaded"],
+            [
+                {"path": "notes.txt", "bytes": 11},
+                {"path": "data/tab.tsv", "bytes": 3},
+            ],
+        )
+        self.assertEqual(
+            server_module._CHAT_FILES[CHAT_ID],
+            {"notes.txt": "hello world", "data/tab.tsv": "a\tb"},
+        )
+        self.assertEqual(
+            [file["path"] for file in result["files"]],
+            ["notes.txt", "data/tab.tsv"],
+        )
+        self.assertIn("preview_token", result)
+
+    def test_upload_requires_authentication(self):
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(server_module.upload_chat_files(
+                CHAT_ID, _fake_request({}), files=[FakeUpload("a.txt", b"x")],
+            ))
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_upload_unknown_chat_404s(self):
+        table = FakeChatTable(rows=[])
+        with (
+            patch.object(server_module, "sup", _fake_sup(table)),
+            self.assertRaises(HTTPException) as ctx,
+        ):
+            asyncio.run(server_module.upload_chat_files(
+                CHAT_ID, _fake_request(), files=[FakeUpload("a.txt", b"x")],
+            ))
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_upload_rejects_binary_files(self):
+        table = FakeChatTable()
+        with (
+            patch.object(server_module, "sup", _fake_sup(table)),
+            self.assertRaises(HTTPException) as ctx,
+        ):
+            asyncio.run(server_module.upload_chat_files(
+                CHAT_ID, _fake_request(),
+                files=[FakeUpload("image.png", b"\x89PNG\r\n\x1a\n")],
+            ))
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("text file", str(ctx.exception.detail))
+        # The binary file never reached the workspace.
+        self.assertEqual(server_module._CHAT_FILES.get(CHAT_ID), None)
+
+    def test_upload_rejects_oversized_files(self):
+        table = FakeChatTable()
+        with (
+            patch.object(server_module, "sup", _fake_sup(table)),
+            self.assertRaises(HTTPException) as ctx,
+        ):
+            asyncio.run(server_module.upload_chat_files(
+                CHAT_ID, _fake_request(),
+                files=[FakeUpload("big.txt", b"x" * (server_module.CHAT_FILE_MAX_PER_FILE + 1))],
+            ))
+        self.assertEqual(ctx.exception.status_code, 413)
 
 
 class ChatFilesEndpointTests(unittest.TestCase):

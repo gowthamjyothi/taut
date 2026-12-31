@@ -98,7 +98,10 @@
                             <p id="chat-model-name"></p>
                             <a class="byok-link" href="/byok" title="Add your own api keys and base urls; they are load balanced across every chat and agent">BYOK settings</a>
                         </div>
+                        <div class="chat-upload-chips" id="chat-upload-chips" hidden></div>
                         <textarea class="chat-input" id="user" name="user_prompt" placeholder="Ask anything — search the web, build files, or send an email from your Gmail"></textarea>
+                        <input type="file" id="chat-file-input" multiple hidden />
+                        <button type="button" class="chat-attach-button" onclick="document.getElementById('chat-file-input').click()" title="Attach text files to this chat — the assistant reads them with read_file">📎</button>
                         <select class="effort-select" id="effort" name="level">
   <option value="low">LOW</option>
   <option value="medium">MED</option>
@@ -4502,6 +4505,10 @@
                 ["docs", "Removing the file"],
                 ["check", "Deleting"],
             ], done: "File deleted"},
+            read_file: {steps: [
+                ["docs", "Opening the file"],
+                ["page", "Reading it"],
+            ], done: "File read"},
         };
 
         // One animated pipeline per running tool. The finished activity
@@ -4725,18 +4732,25 @@
                 chat_cards.className = "tool-cards";
                 chat_cards.hidden = true;
                 assistantMessage.before(chat_cards);
-                const noteChatStatus = text => {
+                const noteChatStatus = (text, done) => {
                     if (!text) return;
                     const lines = chat_thinking_body.children;
                     const last = lines[lines.length - 1];
-                    if (last && last.textContent === text) return;
+                    if (done && last) {
+                        // The tool finished: its live line ("Searching the
+                        // web...") flips to the past tense ("Searched the
+                        // web.") in place instead of staying "running".
+                        last.textContent = text;
+                    } else {
+                        if (last && last.textContent === text) return;
+                        const line = document.createElement("div");
+                        line.className = "agent-thinking-line";
+                        line.textContent = text;
+                        chat_thinking_body.append(line);
+                    }
                     chat_thinking.hidden = false;
                     const label = chat_thinking_pill.querySelector(".thinking-text");
                     if (label) label.textContent = text;
-                    const line = document.createElement("div");
-                    line.className = "agent-thinking-line";
-                    line.textContent = text;
-                    chat_thinking_body.append(line);
                     chat_thinking_body.scrollTop = chat_thinking_body.scrollHeight;
                 };
                 await readAgentEventStream(response, event => {
@@ -4748,9 +4762,33 @@
                     } else if (event.type === "status") {
                         if (event.text) {
                             chat_status_shown = true;
-                            noteChatStatus(event.text);
+                            noteChatStatus(event.text, event.done);
                             assistantMessage.scrollIntoView({block: "end"});
                         }
+                    } else if (event.type === "google_login_required") {
+                        // The Google plugin ran without a connected
+                        // account: a Connect Google bar appears in the
+                        // chat. Its button opens the Google sign-in tab,
+                        // which returns to TAUT logged in with Google —
+                        // after that the user resends their message.
+                        const bar = document.createElement("div");
+                        bar.className = "google-connect-bar";
+                        const note = document.createElement("span");
+                        note.textContent =
+                            "Google is not connected — Gmail, Tasks and Calendar need a one-time sign-in.";
+                        const button = document.createElement("button");
+                        button.type = "button";
+                        button.className = "google-connect-button";
+                        button.textContent = "Connect Google";
+                        button.title = "Opens the Google sign-in tab; TAUT signs you back in with Google";
+                        button.onclick = () => {
+                            window.open(
+                                "/api/auth/google", "_blank", "noopener"
+                            );
+                        };
+                        bar.append(note, button);
+                        assistantMessage.before(bar);
+                        noteChatStatus("Connect Google to enable its tools.");
                     } else if (event.type === "tool_activity") {
                         const card = upsertToolCard(chat_cards, event, {
                             fileHref: path => "/api/chat/"
@@ -5312,6 +5350,63 @@
             }
         }
 
+        // --- File uploads (the 📎 button in the composer) ---
+        // Attached files POST straight into the chat's file workspace
+        // (the same store create_file writes): the model reads them
+        // with read_file, the Files tab lists them, and the download
+        // endpoints deliver them like generated files.
+
+        async function uploadChatFiles()
+        {
+            const input = document.getElementById("chat-file-input");
+            const chips = document.getElementById("chat-upload-chips");
+            const picked = Array.from(input.files || []);
+            if (!picked.length) return;
+            if (!current_chat_id) {
+                chips.hidden = false;
+                chips.textContent = "Open a chat before attaching files.";
+                input.value = "";
+                return;
+            }
+            const form = new FormData();
+            picked.forEach(file => form.append("files", file));
+            chips.hidden = false;
+            chips.textContent = "Uploading "
+                + picked.map(file => file.name).join(", ") + "…";
+            try {
+                const response = await fetch(
+                    "/api/chat/" + encodeURIComponent(current_chat_id) + "/upload",
+                    {method: "POST", body: form}
+                );
+                if (!response.ok) {
+                    throw new Error(
+                        await getErrorMessage(response, "Upload failed")
+                    );
+                }
+                const data = await response.json();
+                render_chat_files(
+                    data.files || [], data.preview_token, true
+                );
+                chips.replaceChildren();
+                (data.uploaded || []).forEach(entry => {
+                    const chip = document.createElement("span");
+                    chip.className = "chat-upload-chip";
+                    chip.textContent = "📎 " + entry.path;
+                    chip.title = (
+                        "Attached to this chat — the assistant reads it "
+                        + "with read_file; also listed in the Files tab"
+                    );
+                    chips.append(chip);
+                });
+                if (!(data.uploaded || []).length) {
+                    chips.textContent = "Nothing was uploaded.";
+                }
+            } catch (error) {
+                chips.textContent = error.message || "Upload failed";
+            }
+            input.value = "";
+        }
+
         function downloadChatFilesZip()
         {
             if (!current_chat_id) return;
@@ -5734,6 +5829,15 @@
                 mobile_sidebar_query.addEventListener("change", updateSidebarToggleUi);
             }
             updateSidebarToggleUi();
+        }
+
+        // The composer's file picker: choosing files uploads them into
+        // the chat workspace immediately (chips confirm what landed).
+        const chat_file_input = document.getElementById("chat-file-input");
+        if (chat_file_input) {
+            chat_file_input.addEventListener("change", () => {
+                uploadChatFiles().catch(console.error);
+            });
         }
 
         init().catch(console.error);

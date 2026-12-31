@@ -625,6 +625,62 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Searching your Gmail...", statuses)
         self.assertEqual(events[-1]["type"], "complete")
 
+    async def test_unconnected_session_calls_the_tool_and_gets_connect_button(self):
+        # The session did NOT sign in with Google, but the Google plugin
+        # is attached anyway: the model may call gmail_search, the tool
+        # answers not-connected (the model then tells the user), and the
+        # stream sends google_login_required once so the chat shows its
+        # Connect Google button — which opens the Google sign-in tab and
+        # returns to TAUT logged in with Google.
+        llm = FakeChatLLM([
+            FakeStream([_tool_call_chunk(
+                "call-1", "gmail_search", '{"query": "invoice"}',
+            )]),
+            FakeStream([_content_chunk("Connect Google and try again.")]),
+        ])
+        chat_table = FakeChatTable(rows=_chat_row())
+        google_table = FakeGoogleTable(
+            rows=[{"email": EMAIL, "refresh_token": "rt"}]
+        )
+
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with patch.dict("os.environ", env, clear=False):
+            events = await self._run_chat(
+                llm, chat_table, google_table, provider="github"
+            )
+
+        # The plugin was attached, with the connect-first prompt line.
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
+        self.assertIn(
+            server_module.CHAT_GOOGLE_PROMPT_NOT_CONNECTED,
+            llm.requests[0]["messages"][0]["content"],
+        )
+        # The tool ran and its not-connected answer reached the model.
+        tool_messages = [
+            message
+            for message in llm.requests[1]["messages"]
+            if message.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertIn("not connected", tool_messages[0]["content"])
+        # The chat shows its Connect Google button exactly once.
+        self.assertEqual(
+            [
+                event for event in events
+                if event["type"] == "google_login_required"
+            ],
+            [{"type": "google_login_required"}],
+        )
+        # The live status ran; a failed tool keeps the live text (the
+        # card itself shows the error).
+        statuses = [event["text"] for event in events if event["type"] == "status"]
+        self.assertIn("Searching your Gmail...", statuses)
+        self.assertNotIn("Searched your Gmail.", statuses)
+        self.assertEqual(events[-1]["type"], "complete")
+
     async def test_not_configured_keeps_plain_tools_and_says_why(self):
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
@@ -642,7 +698,7 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
             server_module.CHAT_SYSTEM_PROMPT
-            + server_module.CHAT_GOOGLE_PROMPT_NOT_SAVED,
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN,
         )
 
     async def test_google_login_without_stored_connection_gets_fallback(self):
@@ -657,7 +713,10 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("os.environ", env, clear=False):
             events = await self._run_chat(llm, chat_table, google_table)
 
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
             server_module.CHAT_SYSTEM_PROMPT
@@ -665,10 +724,13 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
-    async def test_github_login_never_gets_google_tools(self):
+    async def test_github_login_gets_the_plugin_but_never_the_client(self):
         # The loophole this guards: the user's email HAS a connected
         # Google account, but the session signed in with GitHub — the
-        # tools must stay away regardless of the stored row.
+        # real client must stay away regardless of the stored row. The
+        # Google plugin itself stays attached (configured), so the model
+        # can try a tool, get the not-connected answer, and the chat
+        # shows its Connect Google button instead of failing silently.
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
         google_table = FakeGoogleTable(
@@ -684,17 +746,21 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
                 llm, chat_table, google_table, provider="github"
             )
 
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
             server_module.CHAT_SYSTEM_PROMPT
-            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN,
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_CONNECTED,
         )
         self.assertEqual([event["type"] for event in events], ["delta", "complete"])
 
     async def test_legacy_session_without_provider_fails_closed(self):
         # A session from before the provider was tracked has no
-        # "provider" field: it also fails closed (a re-login fixes it).
+        # "provider" field: the client also fails closed (a re-login
+        # fixes it) — the plugin stays attached, though unconnected.
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
         google_table = FakeGoogleTable(
@@ -708,16 +774,20 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self._run_chat(llm, chat_table, google_table, provider=None)
 
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
         self.assertEqual(
             llm.requests[0]["messages"][0]["content"],
             server_module.CHAT_SYSTEM_PROMPT
-            + server_module.CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN,
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_CONNECTED,
         )
 
     async def test_connected_row_for_another_email_is_invisible(self):
         # The stored connection is per email: another account's row
-        # must never serve this user, even on a Google login.
+        # must never serve this user, even on a Google login. The
+        # plugin stays attached (configured) but nothing connects.
         llm = FakeChatLLM([FakeStream([_content_chunk("Answer.")])])
         chat_table = FakeChatTable(rows=_chat_row())
         google_table = FakeGoogleTable(
@@ -728,7 +798,15 @@ class ChatGoogleWiringTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("os.environ", env, clear=False):
             await self._run_chat(llm, chat_table, google_table, provider="google")
 
-        self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
+        self.assertEqual(
+            llm.requests[0]["tools"],
+            server_module.CHAT_TOOLS + server_module.CHAT_GOOGLE_TOOLS,
+        )
+        self.assertEqual(
+            llm.requests[0]["messages"][0]["content"],
+            server_module.CHAT_SYSTEM_PROMPT
+            + server_module.CHAT_GOOGLE_PROMPT_NOT_SAVED,
+        )
 
     async def test_run_chat_tool_still_rejects_google_names(self):
         # The Google tools are dispatched in _chat_stream before this

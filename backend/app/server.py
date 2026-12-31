@@ -23,7 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, File, UploadFile
 import asyncio
 import io
 import json
@@ -379,7 +379,11 @@ CHAT_SYSTEM_PROMPT = (
     "patch_file applies a unified diff to an existing file; use them "
     "whenever the user asks you to build or fix files, such as a "
     "website, a script, or a config, creating one file per artifact "
-    "with its full content instead of pasting code into the chat. The "
+    "with its full content instead of pasting code into the chat. "
+    "read_file returns the content of one file in the chat workspace "
+    "(the user can upload files in the composer; uploaded paths are "
+    "listed with the files you created), so read an upload before "
+    "answering about it, summarizing it, or editing it. The "
     "files you create are delivered to the user automatically, so "
     "summarize what you built and never repeat whole file contents "
     "unless asked. For everything else, including casual conversation, "
@@ -410,10 +414,25 @@ CHAT_GOOGLE_PROMPT_CONNECTED = (
     "of guessing."
 )
 CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN = (
-    " You do not have Google tools in this chat: when the user asks for "
-    "Gmail, Google Tasks, or Google Calendar actions, tell them to log "
-    "out and log in with Google from the TAUT login page to enable those "
-    "tools, and help with whatever can be done without them."
+    " You do not have Google tools in this chat (Google is not "
+    "configured for this TAUT deployment): when the user asks for "
+    "Gmail, Google Tasks, or Google Calendar actions, tell them Google "
+    "is not configured here yet, and help with whatever can be done "
+    "without them."
+)
+# The Google plugin stays attached even when this session did not sign
+# in with Google: the tools are listed, the model may try them, and the
+# frontend shows a Connect Google button (it opens the Google sign-in
+# tab, which returns to TAUT signed in with Google). The model's line:
+CHAT_GOOGLE_PROMPT_NOT_CONNECTED = (
+    " The Google tools are attached but this user has not connected "
+    "their Google account yet. When they ask for Gmail, Google Tasks, "
+    "or Google Calendar actions, still call the tool once with the "
+    "details they gave; if its result reports that Google is not "
+    "connected, tell them to click the Connect Google button that "
+    "appeared in the chat, sign in with Google in the tab that opens, "
+    "and then resend their message — and help with whatever can be "
+    "done without the Google tools meanwhile."
 )
 CHAT_GOOGLE_PROMPT_NOT_SAVED = (
     " You do not have Google tools in this chat even though the user is "
@@ -428,13 +447,17 @@ CHAT_GOOGLE_PROMPT_NOT_SAVED = (
 
 def chat_google_prompt_section(login_provider, google_client) -> str:
     """The Google line for the main chat's system prompt: the tools when
-    a Google client was resolved, otherwise the fallback that matches
-    how this session signed in."""
+    a Google client was resolved; the attached-but-not-connected line
+    when Google login is configured (the plugin stays attached and a
+    Connect Google button appears in the chat); otherwise the fallback
+    that matches how this session signed in."""
     if google_client is not None:
         return CHAT_GOOGLE_PROMPT_CONNECTED
+    if _google_env_config() is None:
+        return CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN
     if login_provider == "google":
         return CHAT_GOOGLE_PROMPT_NOT_SAVED
-    return CHAT_GOOGLE_PROMPT_NOT_LOGGED_IN
+    return CHAT_GOOGLE_PROMPT_NOT_CONNECTED
 
 
 CHAT_WEB_TOOLS = [
@@ -537,6 +560,31 @@ CHAT_FILE_TOOLS = [
                     },
                 },
                 "required": ["path", "patch"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": (
+                "Read one file from the chat workspace: a file the user "
+                "uploaded or an earlier run created. Returns its "
+                "content so you can answer about it, summarize it, or "
+                "edit it next."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "The file's path as listed in the chat file "
+                            "workspace, e.g. notes.txt."
+                        ),
+                    },
+                },
+                "required": ["path"],
             },
         },
     },
@@ -703,6 +751,24 @@ def _chat_tool_argument(arguments: dict, key: str, allow_empty: bool = False) ->
     return value
 
 
+def _chat_tool_read_file(chat_id: str, arguments: dict) -> dict:
+    """Read one file from the chat workspace (uploaded or created).
+
+    The content is capped to what one tool message can carry, so huge
+    uploads come back truncated rather than blowing up the prompt."""
+    path = _chat_file_path(_chat_tool_argument(arguments, "path"))
+    content = (_CHAT_FILES.get(chat_id) or {}).get(path)
+    if content is None:
+        raise ValueError(
+            f"File '{path}' is not in the chat workspace; check the "
+            "listed file paths and try again"
+        )
+    cap = 8000
+    if len(content) > cap:
+        content = content[:cap] + f"\n… (truncated; file '{path}' is longer)"
+    return {"path": path, "content": content}
+
+
 def _chat_tool_create_file(chat_id: str, arguments: dict) -> dict:
     path = _chat_file_path(_chat_tool_argument(arguments, "path"))
     content = _chat_tool_argument(arguments, "content", allow_empty=True)
@@ -853,23 +919,37 @@ async def run_chat_tool(
         return _chat_tool_edit_file(chat_id, arguments)
     if name == "patch_file":
         return _chat_tool_patch_file(chat_id, arguments)
+    if name == "read_file":
+        return _chat_tool_read_file(chat_id, arguments)
     raise ValueError(f"Unknown chat tool: {name}")
 
 
-def chat_tool_status(name: str) -> str:
+def chat_tool_status(name: str, done: bool = False) -> str:
+    """The one-line status for one chat tool: the live text while it
+    runs ("Searching the web...") and the past tense once it finished
+    ("Searched the web." — done=True), so the status the user sees
+    flips when the event completes instead of staying live forever."""
     if name in CHAT_GOOGLE_TOOL_NAMES:
-        return google_tool_status(name)
-    if name == "web_search":
-        return "Searching the web..."
-    if name == "web_read":
-        return "Reading the webpage..."
-    if name == "create_file":
-        return "Creating file..."
-    if name == "edit_file":
-        return "Editing file..."
-    if name == "patch_file":
-        return "Patching file..."
-    return "Using the web..."
+        return google_tool_status(name, done=done)
+    running = {
+        "web_search": "Searching the web...",
+        "web_read": "Reading the webpage...",
+        "create_file": "Creating file...",
+        "edit_file": "Editing file...",
+        "patch_file": "Patching file...",
+        "read_file": "Reading the file...",
+    }
+    finished = {
+        "web_search": "Searched the web.",
+        "web_read": "Read the webpage.",
+        "create_file": "Created the file.",
+        "edit_file": "Edited the file.",
+        "patch_file": "Patched the file.",
+        "read_file": "Read the file.",
+    }
+    if done:
+        return finished.get(name, "Finished the step.")
+    return running.get(name, "Using the web...")
 
 
 # Keys that make a good one-line target for a tool chip, in order.
@@ -1196,12 +1276,30 @@ async def _chat_stream(
     # or file tools when it wants them, otherwise just answer normally.
     # It is injected fresh on every request and the persistence filter
     # below keeps it out of the saved chat history.
+    # The Google plugin stays attached whenever Google login is
+    # configured on this TAUT deployment — not only for sessions that
+    # signed in with Google. Without a connection its tools answer
+    # "not connected" (and the stream sends google_login_required so the
+    # chat shows a Connect Google button); after the user connects,
+    # their next message runs the real Gmail / Tasks / Calendar calls.
     tools = CHAT_TOOLS + (
-        CHAT_GOOGLE_TOOLS if google_client is not None else []
+        CHAT_GOOGLE_TOOLS
+        if google_client is not None or _google_env_config() is not None
+        else []
     )
     system_prompt = CHAT_SYSTEM_PROMPT + chat_google_prompt_section(
         login_provider, google_client
     )
+    # Files the user uploaded (or earlier runs created) are the chat's
+    # workspace: naming them here lets the model reach for read_file on
+    # the uploads it was told about.
+    chat_files = _CHAT_FILES.get(req.chat_id) or {}
+    if chat_files:
+        system_prompt += (
+            " The chat file workspace already holds these files: "
+            + ", ".join(chat_files)
+            + ". read_file returns any one of them in full."
+        )
     messages = [
         {"role": "system", "content": system_prompt},
         *chat_messages_from_row(chat_row),
@@ -1213,6 +1311,9 @@ async def _chat_stream(
         # Tool runs of this reply, saved beside it (role "tool") so a
         # reload and the public share page can render the same cards.
         tool_events: list[dict] = []
+        # google_login_required is sent at most once per reply: enough
+        # for the chat to show its Connect Google button.
+        google_login_notified = False
         try:
             # Give the chat the agent's web and file capability: the model
             # may call web_search / web_read / create_file / edit_file /
@@ -1288,6 +1389,17 @@ async def _chat_stream(
                             activity["args"] = args_summary
                         activity["target"] = _chat_activity_target(name, arguments)
                     yield f"data: {json.dumps(activity, ensure_ascii=False)}\n\n"
+                    if (
+                        name in CHAT_GOOGLE_TOOL_NAMES
+                        and google_client is None
+                        and not google_login_notified
+                    ):
+                        # The Google plugin ran without a connection: the
+                        # chat shows a Connect Google button that opens
+                        # the Google sign-in tab, which returns to TAUT
+                        # logged in with Google.
+                        google_login_notified = True
+                        yield f"data: {json.dumps({'type': 'google_login_required'})}\n\n"
                     try:
                         if arguments is None:
                             raise ValueError(
@@ -1322,6 +1434,12 @@ async def _chat_stream(
                     if detail:
                         finished["result"] = detail
                     yield f"data: {json.dumps(finished, ensure_ascii=False)}\n\n"
+                    if not failed:
+                        # The live status line flips to its past tense
+                        # once the tool finished ("Searching the web..."
+                        # becomes "Searched the web."), so a completed
+                        # event never keeps showing as still running.
+                        yield f"data: {json.dumps({'type': 'status', 'text': chat_tool_status(name, done=True), 'done': True}, ensure_ascii=False)}\n\n"
                     saved_event = {
                         "role": "tool",
                         "name": name,
@@ -1971,6 +2089,55 @@ def google_gate_detail(login_provider) -> str:
         "in Supabase). Create the table as the README describes, then log "
         "out and sign in with Google again."
     )
+
+
+@app.post("/api/chat/{chat_id}/upload")
+async def upload_chat_files(
+    chat_id: str, request: Request, files: list[UploadFile] = File(...)
+):
+    """Store files the user attached in the composer into the chat's
+    file workspace — the same store create_file writes. The chat model
+    reads them with read_file, the Files tab lists them, and the
+    download endpoints deliver them like the files the model built."""
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _chat_owned_by(chat_id, email):
+        raise HTTPException(status_code=404, detail="Chat not found")
+    if not files:
+        raise HTTPException(status_code=400, detail="No files were sent")
+    uploaded = []
+    for upload in files:
+        raw = await upload.read()
+        if len(raw) > CHAT_FILE_MAX_PER_FILE:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"'{upload.filename}' is larger than the "
+                    f"{CHAT_FILE_MAX_PER_FILE} character chat file limit"
+                ),
+            )
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"'{upload.filename}' is not a text file; only text "
+                    "files can join the chat workspace"
+                ),
+            ) from exc
+        try:
+            path = _chat_file_path(upload.filename or "upload.txt")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _store_chat_file(chat_id, path, content)
+        uploaded.append({"path": path, "bytes": len(content)})
+    return {
+        "files": chat_file_list(chat_id),
+        "preview_token": chat_preview_token(chat_id),
+        "uploaded": uploaded,
+    }
 
 
 @app.get("/api/chat/{chat_id}/files")

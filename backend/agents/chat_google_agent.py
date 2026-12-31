@@ -192,8 +192,10 @@ CHAT_GOOGLE_TOOLS: list[dict] = list(CHAT_GOOGLE_TOOL_SCHEMAS.values())
 CHAT_GOOGLE_TOOL_NAMES = set(CHAT_GOOGLE_TOOL_SCHEMAS)
 
 
-def google_tool_status(name: str) -> str:
-    """The one-line status shown while one Google tool runs."""
+def google_tool_status(name: str, done: bool = False) -> str:
+    """The one-line status shown while one Google tool runs, and its
+    past tense once it finished (done=True), so a completed run flips
+    from "Searching your Gmail..." to "Searched your Gmail."."""
     statuses = {
         "gmail_search": "Searching your Gmail...",
         "gmail_read": "Reading the email...",
@@ -205,7 +207,20 @@ def google_tool_status(name: str) -> str:
         "calendar_list_events": "Checking your Google Calendar...",
         "calendar_create_event": "Creating the calendar event...",
     }
-    return statuses.get(name, "Working on your Google account...")
+    if not done:
+        return statuses.get(name, "Working on your Google account...")
+    finished = {
+        "gmail_search": "Searched your Gmail.",
+        "gmail_read": "Read the email.",
+        "gmail_send": "Sent the email.",
+        "gmail_reply": "Replied to the email.",
+        "tasks_list": "Listed your Google Tasks.",
+        "tasks_create": "Created the Google Task.",
+        "tasks_complete": "Completed the Google Task.",
+        "calendar_list_events": "Checked your Google Calendar.",
+        "calendar_create_event": "Created the calendar event.",
+    }
+    return finished.get(name, "Finished on your Google account.")
 
 
 def _error(message: str) -> dict:

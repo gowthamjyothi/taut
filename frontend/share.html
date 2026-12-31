@@ -441,7 +441,7 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
             create_file: "Created", write_file: "Created",
             edit_file: "Edited", patch_file: "Updated",
             apply_patch: "Patched", write_selected: "Saved",
-            delete_file: "Deleted"
+            delete_file: "Deleted", read_file: "Read"
         };
         var verb = verbs[entry.name] || "Created";
         var card = document.createElement("div");
@@ -556,7 +556,7 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         gmail_send: "mail", gmail_reply: "mail", browser_gmail_send: "mail",
         create_file: "file", edit_file: "file", patch_file: "file",
         write_file: "file", apply_patch: "file", delete_file: "file",
-        write_selected: "file",
+        write_selected: "file", read_file: "file",
         web_read: "line", browser_navigate: "line", browser_open: "line",
         tasks_create: "line", calendar_create_event: "line"
     };

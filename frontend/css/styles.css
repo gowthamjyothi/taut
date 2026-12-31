@@ -9,7 +9,7 @@ body {
     height: 100vh;
     display: flex;
     flex-direction: column;
-    background: #181818;
+    background: #000;
     color: white;
     overflow: hidden;
 }
@@ -394,18 +394,96 @@ main {
 }
 
 .user-message {
+    /* The prompt bubble: black glass with a white rim and a soft white
+       glow (the .user spec). */
     align-self: flex-start;
-    background: #343434;
+    max-width: 75%;
+    background: #000;
+    color: #fff;
+    border: 2px solid #fff;
+    box-shadow: 0 0 14px #ffffff88;
+    border-radius: 16px;
+    padding: 12px 18px;
 }
 
-/* Assistant replies flow directly on the background — no bubble, no
-   border, full width: the text, code blocks and tables stand on the
-   dark surface itself. */
+/* Assistant replies ride in their own black bubble (the .text spec):
+   the same white rim with a softer glow, full-width text inside. */
 .assistant-message {
     align-self: flex-end;
-    background: transparent;
-    border: none;
+    background: #000;
+    color: #fff;
+    border: 2px solid #fff;
+    box-shadow: 0 0 14px #ffffff55;
+    border-radius: 16px;
+    padding: 14px 18px;
     max-width: 100%;
+}
+
+/* Connect Google bar: appears in the chat when the Google plugin runs
+   without a connected account. Its button opens the Google sign-in
+   tab; TAUT signs the user back in with Google when it returns. */
+.google-connect-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    align-self: flex-start;
+    max-width: 80%;
+    background: #000;
+    border: 2px solid #fff;
+    box-shadow: 0 0 14px #ffffff55;
+    border-radius: 16px;
+    padding: 12px 18px;
+}
+
+.google-connect-bar span {
+    font-size: 13px;
+    color: #fff;
+}
+
+.google-connect-button {
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 12px;
+    padding: 8px 14px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.google-connect-button:hover {
+    box-shadow: 0 0 10px #ffffff88;
+}
+
+/* Composer upload chips: the 📎 attach button uploads files into the
+   chat workspace; the chips confirm what landed. */
+.chat-upload-chips {
+    flex: 0 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    color: #c7cbd1;
+    padding: 0 12px 6px 12px;
+}
+
+.chat-upload-chip {
+    background: #24272c;
+    border: 1px solid #3d424b;
+    border-radius: 10px;
+    padding: 4px 10px;
+    color: #c7cbd1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 220px;
+}
+
+/* The 📎 attach button rides beside Send and gets its own narrower
+   padding (the shared composer button look otherwise applies). */
+.chat-composer .chat-attach-button {
+    padding: 0 14px;
 }
 
 /* Follow-up recommendation pills: two clickable next-message

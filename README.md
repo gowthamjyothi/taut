@@ -8,14 +8,32 @@ block with a language label and a **Copy** button (inline code, lists,
 headings, quotes, and links render too). While a reply is still being
 produced, a *thinking* pill with the live status shows in place of the
 text, and it is replaced by the streaming response as soon as the first
-tokens arrive. In the agent window the emitted plan is a collapsible
+tokens arrive. While a tool runs, its status line is live ("Searching
+the web...") — when the run completes, the line flips to the past tense
+("Searched the web.") so a finished step never reads as still running.
+In the agent window the emitted plan is a collapsible
 dropdown (progress count in the header, open while work remains) and
 this run's tool calls render as status chips under the responses —
-running tools pulse, completed ones go slate. The assistant bubbles,
-code blocks, tables, chips, and completed states use the cool slate
-gray palette (`#24272c` on `#33373f` borders). The renderer escapes
+running tools pulse, completed ones go slate. The chat bubbles ride a
+pure black background (`body { background: #000; }`): the user prompt
+is a black bubble with a white rim and a soft white glow
+(`0 0 14px #ffffff88`), and each assistant reply is its own black
+bubble with the same white rim and a softer glow
+(`0 0 14px #ffffff55`), both with 16px corners. The renderer escapes
 every character of the model output before adding its own tags, so
 responses can never inject HTML.
+
+## Chat file uploads and read_file
+
+The chat composer carries a **📎 attach button**: picked text files
+POST to `POST /api/chat/{chat_id}/upload` (multipart) and land in the
+chat's temporary file workspace — the same store `create_file` writes —
+so they show in the Files tab, download through
+`GET /api/chat/{chat_id}/file/{path}`, and appear in the next message's
+system prompt as a file listing the model can `read_file` (the new
+`read_file` chat tool returns one file's content, capped at 8,000
+characters). Binary files are rejected with a clear message; the
+per-file and per-chat caps of the file store apply.
 
 ## Agent plugins and the GitHub repository plugin
 
@@ -378,15 +396,20 @@ access token is refreshed on demand), never exposes it to the browser, and
 scopes every tool call to the signed-in user's own account. Without the
 env vars or the table, the Google login and tools simply stay hidden.
 
-**A Google login is required to use them.** The session records how the
-user signed in (`provider`: `google`, `github`, or `github_app`), and the
-Google tools only unlock for a Google login with a stored connection: a
-GitHub login never reaches the stored connection, even when its email
-matches a connected Google account — the chat explains that a Google
-login is needed, and the agent lane answers "Login with Google first". A
-Google login without a stored refresh token (the table above missing or
-blocked in Supabase) is told exactly that instead of being sent around
-the same login loop. The GitHub login itself only accepts the
+**The Google plugin stays attached for every login.** The session
+records how the user signed in (`provider`: `google`, `github`, or
+`github_app`), and the *real connection* (the stored refresh token)
+still only unlocks for a Google login: a GitHub login never reaches
+the stored connection, even when its email matches a connected Google
+account. But the tools themselves are now listed whenever Google login
+is configured: a session that did not sign in with Google may still
+call one, the tool answers "Google is not connected", and the chat
+renders a **Connect Google** button — it opens the Google sign-in tab
+(`/api/auth/google`), which returns to TAUT signed in with Google, so
+the user resends their message and the same tools now run for real. A
+Google login without a stored refresh token (the table above missing
+or blocked in Supabase) is told exactly that instead of being sent
+around the same login loop. The GitHub login itself only accepts the
 account's primary **verified** email (an unverified secondary email
 proves nothing about ownership).
 

@@ -249,15 +249,21 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         search.assert_awaited_once_with("latest news", max_results=5)
         # SSE: status, then the tool activity pair (running, then the
-        # completed one carrying the card payload), then the answer and
-        # complete.
+        # completed one carrying the card payload), then the past-tense
+        # status flipping the live line ("Searching the web..." becomes
+        # "Searched the web."), then the answer and complete.
         types = [event["type"] for event in events]
         self.assertEqual(
             types,
-            ["status", "tool_activity", "tool_activity", "delta", "complete"],
+            [
+                "status", "tool_activity", "tool_activity", "status",
+                "delta", "complete",
+            ],
         )
         self.assertEqual(events[0]["text"], "Searching the web...")
-        self.assertEqual(events[3]["text"], "Here is what I found.")
+        self.assertEqual(events[3]["text"], "Searched the web.")
+        self.assertTrue(events[3]["done"])
+        self.assertEqual(events[4]["text"], "Here is what I found.")
         # The running activity carries the card-safe args; the completed
         # one carries the parsed sources.
         self.assertEqual(events[1]["status"], "running")
