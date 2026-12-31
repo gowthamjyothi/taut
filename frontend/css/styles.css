@@ -9,7 +9,7 @@ body {
     height: 100vh;
     display: flex;
     flex-direction: column;
-    background: #000;
+    background: #161618;
     color: white;
     overflow: hidden;
 }
@@ -394,29 +394,30 @@ main {
 }
 
 .user-message {
-    /* The prompt bubble: black glass with a white rim and a soft white
-       glow (the .user spec). */
+    /* The user's prompt bubble (the .user spec): dark panel, thin white
+       rim, soft white glow — pinned to the LEFT side of the chat. */
     align-self: flex-start;
     max-width: 75%;
-    background: #000;
+    background: #252528;
     color: #fff;
-    border: 2px solid #fff;
-    box-shadow: 0 0 14px #ffffff88;
+    border: 1px solid #fff;
+    box-shadow: 0 0 10px #ffffff40;
     border-radius: 16px;
     padding: 12px 18px;
 }
 
-/* Assistant replies ride in their own black bubble (the .text spec):
-   the same white rim with a softer glow, full-width text inside. */
+/* Assistant replies (the .text spec): a quieter panel with a gray rim
+   and a wide soft glow — pinned to the RIGHT side, so the exchange
+   reads left (user) / right (TAUT) instead of stacking under. */
 .assistant-message {
     align-self: flex-end;
-    background: #000;
-    color: #fff;
-    border: 2px solid #fff;
-    box-shadow: 0 0 14px #ffffff55;
+    background: #1c1c1f;
+    color: #eee;
+    border: 1px solid #666;
+    box-shadow: 0 0 18px #ffffff1f;
     border-radius: 16px;
     padding: 14px 18px;
-    max-width: 100%;
+    max-width: 75%;
 }
 
 /* Connect Google bar: appears in the chat when the Google plugin runs
@@ -430,22 +431,23 @@ main {
     justify-content: space-between;
     align-self: flex-start;
     max-width: 80%;
-    background: #000;
-    border: 2px solid #fff;
-    box-shadow: 0 0 14px #ffffff55;
+    background: #1c1c1f;
+    border: 1px solid #666;
+    box-shadow: 0 0 18px #ffffff1f;
     border-radius: 16px;
     padding: 12px 18px;
 }
 
 .google-connect-bar span {
     font-size: 13px;
-    color: #fff;
+    color: #eee;
 }
 
 .google-connect-button {
-    background: #fff;
-    color: #000;
-    border: none;
+    background: #252528;
+    color: #fff;
+    border: 1px solid #fff;
+    box-shadow: 0 0 10px #ffffff40;
     border-radius: 12px;
     padding: 8px 14px;
     font-weight: bold;
@@ -453,7 +455,7 @@ main {
 }
 
 .google-connect-button:hover {
-    box-shadow: 0 0 10px #ffffff88;
+    box-shadow: 0 0 10px #ffffff66;
 }
 
 /* Composer upload chips: the 📎 attach button uploads files into the
@@ -480,10 +482,20 @@ main {
     max-width: 220px;
 }
 
-/* The 📎 attach button rides beside Send and gets its own narrower
-   padding (the shared composer button look otherwise applies). */
+/* The attach button rides beside Send: a quiet icon-only button (the
+   shared white composer button look otherwise applies), showing just a
+   thin paperclip glyph instead of an emoji. */
 .chat-composer .chat-attach-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0 14px;
+}
+
+.chat-composer .chat-attach-button svg {
+    width: 18px;
+    height: 18px;
+    display: block;
 }
 
 /* MCP link beside BYOK in the composer header: opens the MCP servers

@@ -96,8 +96,8 @@ def main() -> int:
                 ".file-download").get_attribute("href")
                 == "/api/chat/demo/file/README.md")
 
-            # Response rides in its own black bubble (the .text spec):
-            # black glass, a solid white rim, a soft glow.
+            # Response rides in its own bubble (the .text spec): a quiet
+            # panel, thin gray rim, wide soft glow — on the RIGHT side.
             bubble = page.locator(".assistant-message").first
             bg = bubble.evaluate("el => getComputedStyle(el).backgroundImage")
             color = bubble.evaluate("el => getComputedStyle(el).backgroundColor")
@@ -106,25 +106,31 @@ def main() -> int:
                 "+ getComputedStyle(el).borderTopColor"
             )
             shadow = bubble.evaluate("el => getComputedStyle(el).boxShadow")
+            bubble_side = bubble.evaluate("el => getComputedStyle(el).alignSelf")
             check(
-                "response is a black bubble with white rim",
+                "response is the .text bubble",
                 bg == "none"
-                and color == "rgb(0, 0, 0)"
-                and border == "2px rgb(255, 255, 255)"
-                and shadow != "none",
+                and color == "rgb(28, 28, 31)"
+                and border == "1px rgb(102, 102, 102)"
+                and shadow != "none"
+                and bubble_side == "flex-end",
             )
 
-            # User bubble: the .user spec — black glass, white rim, glow.
+            # User bubble: the .user spec — dark panel, thin white rim,
+            # soft glow — on the LEFT side, so the exchange reads
+            # left (user) / right (TAUT).
             user = page.locator(".user-message").first
             user_bg = user.evaluate("el => getComputedStyle(el).backgroundColor")
             user_border = user.evaluate(
                 "el => getComputedStyle(el).borderTopWidth + ' ' "
                 "+ getComputedStyle(el).borderTopColor"
             )
+            user_side = user.evaluate("el => getComputedStyle(el).alignSelf")
             check(
-                "user bubble is black with white rim",
-                user_bg == "rgb(0, 0, 0)"
-                and user_border == "2px rgb(255, 255, 255)",
+                "user bubble is the .user spec on the left",
+                user_bg == "rgb(37, 37, 40)"
+                and user_border == "1px rgb(255, 255, 255)"
+                and user_side == "flex-start",
             )
 
             # Share link: an SVG icon button on the far right of the
