@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>TAUT - Home</title>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="stylesheet" href="/css/styles.css?v=10" />
+    <link rel="stylesheet" href="/css/styles.css?v=11" />
     <script src="/js/markdown.js?v=1"></script>
 </head>
 <body>
@@ -519,6 +519,15 @@
         // Number of stored agent events already rendered, so reconnecting to
         // /events with from_event never replays past answers as live ones.
         const agent_events_seen = new Map();
+        // The live run's activity log (status lines + tool chips) rendered
+        // inside the Thinking disclosure, and whether that disclosure is
+        // currently expanded.
+        const agent_activity_log = new Map();
+        const agent_thinking_open = new Map();
+        // The message bubble currently streaming a response: token deltas
+        // update only this element instead of re-rendering the whole
+        // conversation.
+        let agent_stream_bubble = null;
         let chat_streaming = false;
 
         function setAgentRunning(agent_id, running)
@@ -623,12 +632,68 @@
             }, 1500);
         });
 
+        function scrollAgentStreamIntoView(element)
+        {
+            // Keep the streaming bubble in view, but only when the reader
+            // is already near the bottom — never yank someone who scrolled
+            // up to re-read.
+            const pane = element?.closest(".window-body");
+            if (!pane || !pane.scrollHeight) return;
+            const nearBottom =
+                pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160;
+            if (nearBottom) element.scrollIntoView({block: "end"});
+        }
+
+        function updateAgentStreamBubble(agent_id, text)
+        {
+            // Fast path for response deltas: only the streaming bubble's
+            // markdown re-renders, not the entire conversation (the old
+            // per-token full re-render made long chats stutter).
+            if (current_agent_id !== agent_id) return;
+            if (agent_stream_bubble && agent_stream_bubble.isConnected) {
+                agent_stream_bubble.innerHTML = renderMarkdown(text);
+                scrollAgentStreamIntoView(agent_stream_bubble);
+                return;
+            }
+            render_agent_messages(agent_conversations.get(agent_id) || []);
+        }
+
         function renderAgentToolActivity(agent_id)
         {
             // Tool calls render inline in the conversation flow (under
             // the responses), not in a separate panel above them.
             if (current_agent_id !== agent_id) return;
             render_agent_messages(agent_conversations.get(agent_id) || []);
+        }
+
+        function noteAgentStatus(agent_id, text)
+        {
+            if (!text) return;
+            const log = agent_activity_log.get(agent_id) || [];
+            const last = log[log.length - 1];
+            // The per-round "Working on task..." status repeats; the log
+            // keeps one copy of each consecutive duplicate.
+            if (last && last.kind === "status" && last.text === text) return;
+            log.push({kind: "status", text});
+            agent_activity_log.set(agent_id, log.slice(-80));
+        }
+
+        function noteAgentToolActivity(agent_id, event)
+        {
+            const log = agent_activity_log.get(agent_id) || [];
+            const index = log.findIndex(
+                entry => entry.activity_id === event.activity_id
+            );
+            const entry = {
+                kind: "tool",
+                activity_id: event.activity_id,
+                name: event.name,
+                target: event.target || "",
+                status: event.status || "running"
+            };
+            if (index >= 0) log[index] = entry;
+            else log.push(entry);
+            agent_activity_log.set(agent_id, log.slice(-80));
         }
 
         function updateAgentToolActivity(agent_id, event)
@@ -640,12 +705,15 @@
             if (index >= 0) activities[index] = {...activities[index], ...event};
             else activities.push(event);
             agent_tool_activity.set(agent_id, activities.slice(-20));
+            noteAgentToolActivity(agent_id, event);
             if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
         }
 
         function clearAgentToolActivity(agent_id)
         {
             agent_tool_activity.set(agent_id, []);
+            agent_activity_log.set(agent_id, []);
+            agent_stream_bubble = null;
             if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
         }
 
@@ -808,6 +876,8 @@
                         if (current_agent_id === agent_id) {
                             document.getElementById("agent-run-status").textContent = event.text;
                         }
+                        noteAgentStatus(agent_id, event.text);
+                        if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
                     } else if (event.type === "context_window") {
                         if (current_agent_id === agent_id) updateAgentContext(event);
                     } else if (event.type === "tool_activity") {
@@ -1155,17 +1225,6 @@
                     throw new Error("Agent could not be started");
                 }
 
-                // Connect to SSE events endpoint for live updates.
-                // Only receive events this tab has not rendered yet, so a new
-                // prompt never re-replays the agent's past answers.
-                const from_event = agent_events_seen.get(agent_id) || 0;
-                const eventsResponse = await fetch(
-                    "/api/agents/" + encodeURIComponent(agent_id) + "/events?from_event=" + from_event
-                );
-                if (!eventsResponse.ok) {
-                    throw new Error(await getErrorMessage(eventsResponse, "Could not open agent event stream"));
-                }
-
                 let streaming_message = null;
 
                 const handleEvent = event => {
@@ -1177,6 +1236,8 @@
                         if (current_agent_id === agent_id) {
                             document.getElementById("agent-run-status").textContent = event.text;
                         }
+                        noteAgentStatus(agent_id, event.text);
+                        if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
                     } else if (event.type === "context_window") {
                         if (current_agent_id === agent_id) updateAgentContext(event);
                     } else if (event.type === "plan") {
@@ -1200,7 +1261,7 @@
                             messages.push(streaming_message);
                         }
                         streaming_message.content += event.text;
-                        if (current_agent_id === agent_id) render_agent_messages(messages);
+                        updateAgentStreamBubble(agent_id, streaming_message.content);
                     } else if (event.type === "assistant_message") {
                         if (!streaming_message) {
                             streaming_message = {role: "assistant", content: event.content};
@@ -1301,9 +1362,68 @@
                     }
                 };
 
-                await readAgentEventStream(eventsResponse, handleEvent, agent_id);
-                if (!completed) {
-                    throw new Error("Agent response stream ended before completion");
+                // Connect to the SSE events endpoint for live updates. Only
+                // events this tab has not rendered yet are requested, so a
+                // new prompt never re-replays the agent's past answers.
+                // The stream can drop mid-run (proxy timeout, network blip,
+                // or opening before the background run registered) — the
+                // agent keeps working server-side either way, so reconnect
+                // with from_event instead of failing the run. This is what
+                // used to surface as "Agent response stream ended before
+                // completion".
+                const max_reconnect_attempts = 6;
+                for (let attempt = 0; ; attempt++) {
+                    const from_event = agent_events_seen.get(agent_id) || 0;
+                    const eventsResponse = await fetch(
+                        "/api/agents/" + encodeURIComponent(agent_id)
+                            + "/events?from_event=" + from_event
+                    );
+                    if (!eventsResponse.ok) {
+                        throw new Error(await getErrorMessage(
+                            eventsResponse,
+                            "Could not open agent event stream"
+                        ));
+                    }
+                    await readAgentEventStream(eventsResponse, handleEvent, agent_id);
+                    if (completed || error_message) break;
+                    if (attempt >= max_reconnect_attempts) break;
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-run-status").textContent =
+                            "Reconnecting to the running agent...";
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 900));
+                }
+
+                if (!completed && !error_message) {
+                    // The live stream really is gone: fall back to one
+                    // state fetch (and the state poller while the run
+                    // continues server-side) instead of a dead-end error.
+                    try {
+                        const stateResponse = await fetch(
+                            "/api/agents/" + encodeURIComponent(agent_id) + "/state"
+                        );
+                        if (stateResponse.ok) {
+                            const state = await stateResponse.json();
+                            if (Array.isArray(state.messages)) {
+                                agent_conversations.set(agent_id, state.messages);
+                                if (current_agent_id === agent_id) {
+                                    render_agent_messages(state.messages);
+                                }
+                            }
+                            if (Array.isArray(state.todos)) {
+                                agent_tasks.set(agent_id, state.todos);
+                                if (current_agent_id === agent_id) {
+                                    render_agent_todos(state.todos);
+                                }
+                            }
+                            setAgentRunning(agent_id, Boolean(state.running));
+                            if (state.running) startAgentStatePolling(agent_id);
+                        }
+                    } catch (ignored) {}
+                    if (current_agent_id === agent_id) {
+                        document.getElementById("agent-run-status").textContent =
+                            "Live stream lost — showing the latest saved agent state.";
+                    }
                 }
             } catch (error) {
                 if (current_agent_id === agent_id) {
@@ -1312,11 +1432,25 @@
                 }
             } finally {
                 agent_streaming.delete(agent_id);
-                setAgentRunning(agent_id, false);
-                stopAgentStatePolling(agent_id);
+                if (!completed && !error_message) {
+                    // A reconnect may still be waiting or the run may still
+                    // be going server-side; keep the Stop control live until
+                    // the state poller says otherwise.
+                    setAgentRunning(agent_id, true);
+                } else {
+                    setAgentRunning(agent_id, false);
+                }
+                if (!completed && !error_message) {
+                    startAgentStatePolling(agent_id);
+                } else {
+                    stopAgentStatePolling(agent_id);
+                }
                 if (current_agent_id === agent_id) {
-                    document.getElementById("agent-run-status").textContent =
-                        error_message || stopped_message;
+                    const finalStatus = error_message || stopped_message;
+                    if (finalStatus) {
+                        document.getElementById("agent-run-status").textContent =
+                            finalStatus;
+                    }
                 }
             }
             // A finished run gets the same follow-up pills, under the
@@ -1374,6 +1508,8 @@
                     if (current_agent_id === agent_id) {
                         document.getElementById("agent-run-status").textContent = event.text;
                     }
+                    noteAgentStatus(agent_id, event.text);
+                    if (current_agent_id === agent_id) renderAgentToolActivity(agent_id);
                 } else if (event.type === "context_window") {
                     if (current_agent_id === agent_id) updateAgentContext(event);
                 } else if (event.type === "tool_activity") {
@@ -1391,7 +1527,7 @@
                         messages.push(streaming_message);
                     }
                     streaming_message.content += event.text;
-                    if (current_agent_id === agent_id) render_agent_messages(messages);
+                    updateAgentStreamBubble(agent_id, streaming_message.content);
                 } else if (event.type === "assistant_message") {
                     if (!streaming_message) {
                         streaming_message = {role: "assistant", content: event.content};
@@ -2229,10 +2365,64 @@
             }
         }
 
+        function buildThinkingBlock(agent_id, streaming)
+        {
+            // The Thinking disclosure: the pill carries the latest live
+            // status ("what it is doing"), and clicking it expands the
+            // streamed activity log — status lines and tool chips in the
+            // order they happened.
+            const log = agent_activity_log.get(agent_id) || [];
+            const details = document.createElement("details");
+            details.className = "agent-thinking";
+            details.open = agent_thinking_open.get(agent_id) === true;
+            details.ontoggle = () => agent_thinking_open.set(agent_id, details.open);
+            const summary = document.createElement("summary");
+            summary.className = "agent-thinking-summary";
+            summary.title = "Show what the agent is doing";
+            let statusText = "";
+            for (let index = log.length - 1; index >= 0; index--) {
+                if (log[index].kind === "status") {
+                    statusText = log[index].text;
+                    break;
+                }
+            }
+            if (!statusText && streaming) statusText = "Thinking";
+            summary.append(buildThinkingPill(statusText || "Agent activity"));
+            const body = document.createElement("div");
+            body.className = "agent-thinking-body";
+            for (const entry of log) {
+                if (entry.kind === "tool") {
+                    const chip = document.createElement("span");
+                    chip.className = `tool-chip tool-${entry.status}`;
+                    const name = (entry.name || "tool").replaceAll("_", " ");
+                    chip.textContent = entry.target
+                        ? `${name} · ${entry.target}`
+                        : name;
+                    body.append(chip);
+                } else {
+                    const line = document.createElement("div");
+                    line.className = "agent-thinking-line";
+                    line.textContent = entry.text;
+                    body.append(line);
+                }
+            }
+            if (!log.length) {
+                const line = document.createElement("div");
+                line.className = "agent-thinking-line";
+                line.textContent = streaming
+                    ? "Thinking…"
+                    : "No activity recorded for this run.";
+                body.append(line);
+            }
+            details.append(summary, body);
+            return details;
+        }
+
         function render_agent_messages(messages)
         {
             const container = document.querySelector(".agent-messages");
             container.replaceChildren();
+            agent_stream_bubble = null;
             for (const message of messages) {
                 const element = document.createElement("div");
                 element.classList.add("chat-message", `${message.role}-message`);
@@ -2247,30 +2437,29 @@
                 }
                 container.append(element);
             }
+            // The last assistant bubble is the streaming target: token
+            // deltas re-render only this element afterwards.
+            const lastChild = container.lastElementChild;
+            if (
+                lastChild
+                && lastChild.classList.contains("assistant-message")
+                && agent_streaming.has(current_agent_id)
+            ) {
+                agent_stream_bubble = lastChild;
+            }
 
-            // Live run feedback renders under the conversation: a
-            // thinking indicator before the first reply arrives, and
-            // this run's tool calls below the responses.
+            // Live run feedback renders under the conversation as the
+            // Thinking disclosure: the pill shows the current status, and
+            // expanding it streams the whole activity log.
             const agent_id = current_agent_id;
             if (!agent_id) return;
-            const last = messages[messages.length - 1];
-            if (last && last.role === "user" && agent_streaming.has(agent_id)) {
-                container.append(buildThinkingPill("Thinking"));
-            }
             const activities = agent_tool_activity.get(agent_id) || [];
-            if (activities.length) {
-                const row = document.createElement("div");
-                row.className = "tool-activity-row";
-                for (const activity of activities.slice(-12)) {
-                    const chip = document.createElement("span");
-                    chip.className = `tool-chip tool-${activity.status}`;
-                    const name = activity.name.replaceAll("_", " ");
-                    chip.textContent = activity.target
-                        ? `${name} · ${activity.target}`
-                        : name;
-                    row.append(chip);
-                }
-                container.append(row);
+            const log = agent_activity_log.get(agent_id) || [];
+            if (agent_streaming.has(agent_id) || activities.length || log.length) {
+                container.append(buildThinkingBlock(
+                    agent_id,
+                    agent_streaming.has(agent_id)
+                ));
             }
         }
 
@@ -3825,6 +4014,7 @@
             // The reply's saved time arrives on the complete event, so the
             // live bubble is stamped with the database value too.
             let reply_created_at = "";
+            let chat_thinking = null;
             try {
                 const name_response = await fetch(
                     "/api/create_chat_name/" + encodeURIComponent(chat_id),
@@ -3846,13 +4036,39 @@
                 });
                 if (!response.ok) throw new Error(await getErrorMessage(response, "Could not send message"));
                 user.value = "";
-                // The reply streams in as markdown: while the model works
-                // a thinking pill shows (with the live status), and each
-                // delta re-renders the accumulated markdown response.
+                // The reply streams in as markdown in its own bubble, while
+                // what the model is doing (web reads, file tools) streams in
+                // a Thinking disclosure above it — click it to watch the
+                // activity instead of it replacing the response.
                 let chat_status_shown = false;
+                chat_thinking = document.createElement("details");
+                chat_thinking.className = "agent-thinking chat-thinking";
+                const chat_thinking_summary = document.createElement("summary");
+                chat_thinking_summary.className = "agent-thinking-summary";
+                chat_thinking_summary.title = "Show what the model is doing";
+                const chat_thinking_pill = buildThinkingPill("Thinking");
+                chat_thinking_summary.append(chat_thinking_pill);
+                const chat_thinking_body = document.createElement("div");
+                chat_thinking_body.className = "agent-thinking-body";
+                chat_thinking.append(chat_thinking_summary, chat_thinking_body);
+                chat_thinking.hidden = true;
+                assistantMessage.before(chat_thinking);
+                const noteChatStatus = text => {
+                    if (!text) return;
+                    const lines = chat_thinking_body.children;
+                    const last = lines[lines.length - 1];
+                    if (last && last.textContent === text) return;
+                    chat_thinking.hidden = false;
+                    const label = chat_thinking_pill.querySelector(".thinking-text");
+                    if (label) label.textContent = text;
+                    const line = document.createElement("div");
+                    line.className = "agent-thinking-line";
+                    line.textContent = text;
+                    chat_thinking_body.append(line);
+                    chat_thinking_body.scrollTop = chat_thinking_body.scrollHeight;
+                };
                 await readAgentEventStream(response, event => {
                     if (event.type === "delta") {
-                        chat_status_shown = false;
                         streamed += event.text;
                         assistantMessage.classList.add("markdown-body");
                         assistantMessage.innerHTML = renderMarkdown(streamed);
@@ -3860,10 +4076,7 @@
                     } else if (event.type === "status") {
                         if (event.text) {
                             chat_status_shown = true;
-                            assistantMessage.classList.remove("markdown-body");
-                            assistantMessage.replaceChildren(
-                                buildThinkingPill(event.text)
-                            );
+                            noteChatStatus(event.text);
                             assistantMessage.scrollIntoView({block: "end"});
                         }
                     } else if (event.type === "files") {
@@ -3874,6 +4087,8 @@
                         );
                     } else if (event.type === "complete") {
                         reply_created_at = event.created_at || "";
+                        chat_thinking.hidden = !chat_thinking_body.children.length;
+                        chat_thinking.open = false;
                     } else if (event.type === "error") {
                         throw new Error(event.message || "Chat response failed");
                     }
@@ -3891,8 +4106,12 @@
                 imagesPromise.then(panel => saveTopicImages(
                     {chat_id, prompt: user_prompts, panel}
                 )).catch(() => {});
-                if (!streamed && !chat_status_shown) assistantMessage.remove();
+                if (!streamed && !chat_status_shown) {
+                    assistantMessage.remove();
+                    if (chat_thinking) chat_thinking.remove();
+                }
             } catch (error) {
+                if (chat_thinking) chat_thinking.remove();
                 assistantMessage.classList.remove("markdown-body");
                 assistantMessage.textContent = error.message || "Chat response failed";
                 assistantMessage.classList.add("error-message");

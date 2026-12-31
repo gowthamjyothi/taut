@@ -124,6 +124,32 @@ def build_execution_context(
     )
 
 
+CONTEXT_NOTE_MARKER = "[Earlier activity summary]"
+
+
+def _summarize_evicted_round(segment: list[dict]) -> str:
+    """One short line describing an evicted tool round.
+
+    Evicting a round used to erase it completely, so the model re-read
+    the same files a round later. The digest keeps just enough (tool
+    names and the head of each result) for the model to know what it
+    already did and what came back.
+    """
+    parts = []
+    for message in segment:
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            names = [
+                (call.get("function") or {}).get("name", "tool")
+                for call in message["tool_calls"]
+            ]
+            parts.append("called " + ", ".join(dict.fromkeys(names)))
+        elif role == "tool":
+            content = " ".join(str(message.get("content", "")).split())
+            parts.append(f"-> {content[:120]}")
+    return "; ".join(parts[:6])
+
+
 def fit_messages_to_budget(
     messages: list[dict],
     tools: list[dict],
@@ -133,6 +159,7 @@ def fit_messages_to_budget(
         return estimate_tokens({"messages": messages, "tools": tools})
 
     trimmed = False
+    digest_lines: list[str] = []
     while estimate() > token_budget:
         round_start = next(
             (
@@ -153,15 +180,23 @@ def fit_messages_to_budget(
             ),
             len(messages),
         )
+        summary = _summarize_evicted_round(messages[round_start:round_end])
+        if summary:
+            digest_lines.append(summary)
         del messages[round_start:round_end]
         trimmed = True
 
     if trimmed:
-        note = (
-            "\n\nContext note: older tool-call details were omitted to stay within "
-            "the context budget. Re-read files or search the workspace if needed."
+        # Replace (not append to) any previous digest: the old code added
+        # another "Context note" on every trimming round, stacking notes.
+        base = messages[1]["content"].split(CONTEXT_NOTE_MARKER)[0].rstrip()
+        digest_text = truncate_text(" | ".join(digest_lines), 1500)
+        messages[1]["content"] = (
+            base
+            + f"\n\n{CONTEXT_NOTE_MARKER} Older tool rounds were omitted to "
+            "stay within the context budget; what happened in them: "
+            f"{digest_text} Re-read a file only if you need it again."
         )
-        messages[1]["content"] += note
 
     used_tokens = estimate()
     while used_tokens > token_budget and len(messages[1]["content"]) > 512:

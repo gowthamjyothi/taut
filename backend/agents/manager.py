@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -49,6 +50,41 @@ VALID_TASK_STATUSES = {
     "blocked",
     "cancelled",
     "completed",
+}
+
+# --- Agent loop guardrails -------------------------------------------------
+# The executor's tool loop used to be a bare `while True` with no ceiling
+# ("There is no tool-call ceiling"), so a confused model could spin until
+# the context overflowed or the user pressed Stop. These caps keep every
+# run bounded: past its budget (or after several rounds with no new
+# information) the model gets one forced final-answer round with tools
+# disabled.
+AGENT_ROUND_BUDGETS = {"low": 8, "medium": 20, "high": 40}
+AGENT_MAX_NO_PROGRESS_ROUNDS = 3
+AGENT_MAX_CONSECUTIVE_TOOL_FAILURES = 5
+AGENT_MIN_CHECKPOINT_INTERVAL_SECONDS = 20.0
+# Tools that mutate the workspace: they arm the verification gate and the
+# throttled workspace checkpoint.
+AGENT_MUTATING_TOOLS = {
+    "write_file",
+    "write_file_bytes",
+    "write_selected",
+    "apply_patch",
+    "delete_file",
+    "github_pull",
+    "github_push",
+}
+# Idempotent inspection tools: a round that emits several of them runs
+# them concurrently instead of one at a time. Mutating tools (and anything
+# not listed here, such as browser or plugin tools) keep strict order.
+AGENT_READ_ONLY_TOOLS = {
+    "read_file",
+    "read_selected",
+    "search_files",
+    "list_files",
+    "report_progress",
+    "github_status",
+    "run_check",
 }
 
 # Plugin ids the agent window can enable per agent; they gate which optional
@@ -1253,6 +1289,23 @@ class AgentManager:
                 "branch moved after the last pull, github_push fails; run "
                 "github_pull first."
             )
+        # --- Loop-guard state --------------------------------------------
+        # The effort level maps to a real round budget (the prompt used to
+        # say "There is no tool-call ceiling" — now there is one), identical
+        # repeat calls are nudged instead of re-executed, and tool failures
+        # heal in-conversation instead of aborting the run.
+        round_budget = AGENT_ROUND_BUDGETS.get(effort, AGENT_ROUND_BUDGETS["medium"])
+        round_number = 0
+        no_progress_rounds = 0
+        consecutive_tool_failures = 0
+        dirty_since_check = False
+        verification_nudge_sent = False
+        workspace_version = 0
+        seen_calls: dict[str, dict] = {}
+        available_tool_names = {tool.name for tool in tools}
+        run_check_available = "run_check" in available_tool_names
+        checkpointed_this_task = False
+        last_checkpoint_time = time.monotonic()
         openai_tools = [
             {
                 "type": "function",
@@ -1280,14 +1333,15 @@ class AgentManager:
                     "reasoning in these updates. Continue until "
                     f"the assigned task is actually complete. The requested reasoning "
                     f"effort is {effort}; respect it and do not take low-effort shortcuts. "
-                    "You decide when the task is done based on the effort level; continue "
-                    "until you are confident the task is complete. There is no tool-call "
-                    "ceiling — run as many rounds as the effort warrants. "
+                    f"You have a budget of about {round_budget} tool rounds for this "
+                    "task, so work efficiently and finish before the budget runs out. "
                     "Treat the saved plan as authoritative. Do not repeat completed tasks; "
                     "use their saved outputs as completed work and continue only the "
                     "assigned unfinished task. "
-                    "Verify edits by reading the affected files or using "
-                    "available verification tools. Never claim to have run a test, "
+                    "Verify edits before declaring the task complete: run run_check on "
+                    "the affected code, or re-read the changed files when a check does "
+                    "not apply. The harness rejects a final answer that follows "
+                    "unverified edits. Never claim to have run a test, "
                     "started a server, or changed a file unless a tool confirms it. If "
                     "a required step is blocked, report the exact blocker instead of "
                     "presenting incomplete work as successful. Work only in this agent's "
@@ -1325,6 +1379,35 @@ class AgentManager:
             })
 
         while True:
+            round_number += 1
+
+            # --- Loop guards ------------------------------------------------
+            # Past the effort-scaled budget (or after several rounds with
+            # no new information) the model gets one forced final-answer
+            # round with tools disabled, so a confused model can no longer
+            # spin forever.
+            force_final_answer = False
+            if round_number > round_budget:
+                await emit_event({
+                    "type": "status",
+                    "text": (
+                        f"Round budget ({round_budget} rounds) reached; asking the "
+                        "agent for its final summary."
+                    ),
+                })
+                force_final_answer = True
+            elif no_progress_rounds >= AGENT_MAX_NO_PROGRESS_ROUNDS:
+                await emit_event({
+                    "type": "status",
+                    "text": "No measurable progress in recent rounds; asking for the final summary.",
+                })
+                force_final_answer = True
+            elif consecutive_tool_failures >= AGENT_MAX_CONSECUTIVE_TOOL_FAILURES:
+                raise AgentWorkflowError(
+                    "The agent could not produce a usable tool call after "
+                    f"{AGENT_MAX_CONSECUTIVE_TOOL_FAILURES} corrections"
+                )
+
             context_tokens, context_trimmed = fit_messages_to_budget(
                 messages,
                 openai_tools,
@@ -1341,15 +1424,32 @@ class AgentManager:
                 "type": "status",
                 "text": f"Working on task: {task['title']}",
             })
-            stream = await self.llm.create_completion(
-                model=self.llm.model,
-                messages=messages,
-                tools=openai_tools,
-                tool_choice="auto",
-                reasoning_effort=effort,
-                stream=True,
-                on_retry=report_rate_limit_retry,
-            )
+            # Round 1 must inspect the workspace before it edits: forcing
+            # list_files kills the "rewrote the file from imagination"
+            # failure mode. Some OpenAI-compatible providers reject a
+            # forced tool choice, so a first failure falls back to auto.
+            if force_final_answer:
+                tool_choice = "none"
+            elif round_number == 1 and "list_files" in available_tool_names:
+                tool_choice = {"type": "function", "function": {"name": "list_files"}}
+            else:
+                tool_choice = "auto"
+            completion_request = {
+                "model": self.llm.model,
+                "messages": messages,
+                "tools": openai_tools,
+                "tool_choice": tool_choice,
+                "reasoning_effort": effort,
+                "stream": True,
+                "on_retry": report_rate_limit_retry,
+            }
+            try:
+                stream = await self.llm.create_completion(**completion_request)
+            except APIError:
+                if not isinstance(tool_choice, dict):
+                    raise
+                completion_request["tool_choice"] = "auto"
+                stream = await self.llm.create_completion(**completion_request)
             content_parts = []
             tool_calls_by_index = {}
             stream_usage = None
@@ -1392,6 +1492,14 @@ class AgentManager:
             tool_calls = [
                 call for _, call in sorted(tool_calls_by_index.items())
             ]
+            if force_final_answer and tool_calls:
+                # The model kept calling tools after its budget: keep the
+                # content it produced and drop the unexecuted calls.
+                await emit_event({
+                    "type": "status",
+                    "text": "The agent ran past its round budget; taking its summary.",
+                })
+                tool_calls = []
             assistant_message = {
                 "role": "assistant",
                 "content": assistant_content or None,
@@ -1402,21 +1510,87 @@ class AgentManager:
 
             if not tool_calls:
                 if not assistant_content:
+                    if force_final_answer:
+                        raise AgentWorkflowError(
+                            "The agent hit its round budget without a final answer"
+                        )
                     raise AgentWorkflowError("Task executor returned an empty response")
+                if (
+                    dirty_since_check
+                    and run_check_available
+                    and not verification_nudge_sent
+                ):
+                    # Verification gate: a final answer that follows unverified
+                    # edits gets exactly one rejection, then the model must
+                    # check (or explain why it cannot) before finishing.
+                    verification_nudge_sent = True
+                    await emit_event({
+                        "type": "status",
+                        "text": "Edits are not verified yet; requesting a check.",
+                    })
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Verification reminder: you edited workspace files but "
+                            "no run_check has passed since. Run run_check now "
+                            "(python-compile, python-unittest, or pytest), or if this "
+                            "project genuinely cannot be checked that way, state "
+                            "that reason explicitly in your final answer."
+                        ),
+                    })
+                    continue
                 await record_response(assistant_content)
                 return assistant_content
 
             tool_call_count += len(tool_calls)
 
-            for tool_index, tool_call in enumerate(tool_calls, 1):
-                try:
-                    arguments = json.loads(tool_call["function"]["arguments"])
-                except json.JSONDecodeError as exc:
-                    raise AgentWorkflowError("LLM returned invalid MCP tool arguments") from exc
-                if not isinstance(arguments, dict):
-                    raise AgentWorkflowError("MCP tool arguments must be a JSON object")
+            async def run_tool_call(tool_call, call_number):
+                """Execute one tool call.
 
+                Failures heal in-conversation instead of aborting the run
+                (a malformed call used to block every remaining task), and
+                an identical repeat of a call whose result cannot have
+                changed is answered with a nudge instead of re-executed.
+                """
+                nonlocal consecutive_tool_failures, workspace_version
                 tool_name = tool_call["function"]["name"]
+                try:
+                    parsed_arguments = json.loads(tool_call["function"]["arguments"])
+                    if not isinstance(parsed_arguments, dict):
+                        raise ValueError("arguments must be a JSON object")
+                except (json.JSONDecodeError, ValueError, TypeError):
+                    consecutive_tool_failures += 1
+                    return {
+                        "name": tool_name,
+                        "text": (
+                            "Tool error: the arguments were not a valid JSON object. "
+                            "Re-emit this tool call with corrected JSON arguments."
+                        ),
+                        "is_error": True,
+                        "repeat": False,
+                        "mutating": False,
+                    }
+                arguments = parsed_arguments
+                call_key = f"{tool_name}:{json.dumps(arguments, sort_keys=True)}"
+                previous = seen_calls.get(call_key)
+                if (
+                    previous is not None
+                    and previous["version"] == workspace_version
+                    and tool_name != "report_progress"
+                ):
+                    previous["repeats"] += 1
+                    return {
+                        "name": tool_name,
+                        "text": (
+                            f"Tool error: you already ran {tool_name} with exactly "
+                            "these arguments and the workspace has not changed, so "
+                            "the result is the same. Do something different or "
+                            "finish the task."
+                        ),
+                        "is_error": True,
+                        "repeat": True,
+                        "mutating": False,
+                    }
                 tool_status = {
                     "report_progress": truncate_text(
                         str(arguments.get("message", "Working on the task...")),
@@ -1434,22 +1608,24 @@ class AgentManager:
                     "github_push": "Pushing workspace changes to the connected GitHub repository...",
                 }.get(tool_name, f"Using {tool_name}...")
                 await emit_event({"type": "status", "text": tool_status})
-                activity_id = (
-                    f"{task['id']}:{tool_call_count - len(tool_calls) + tool_index}"
-                )
-                target = next(
-                    (
-                        arguments[key]
-                        for key in ("path", "target", "check", "query", "repo", "commit_message")
-                        if isinstance(arguments.get(key), str)
-                    ),
-                    "",
-                )
                 activity = {
                     "type": "tool_activity",
-                    "activity_id": activity_id,
+                    "activity_id": f"{task['id']}:{call_number}",
                     "name": tool_name,
-                    "target": truncate_text(target, 160),
+                    "target": truncate_text(
+                        next(
+                            (
+                                arguments[key]
+                                for key in (
+                                    "path", "target", "check", "query", "repo",
+                                    "commit_message",
+                                )
+                                if isinstance(arguments.get(key), str)
+                            ),
+                            "",
+                        ),
+                        160,
+                    ),
                     "status": "running",
                 }
                 await emit_event(activity)
@@ -1458,37 +1634,134 @@ class AgentManager:
                         tool_name,
                         arguments=arguments,
                     )
-                except McpError:
-                    await emit_event({
-                        **activity,
-                        "status": "failed",
-                    })
-                    raise
+                except McpError as exc:
+                    consecutive_tool_failures += 1
+                    await emit_event({**activity, "status": "failed"})
+                    return {
+                        "name": tool_name,
+                        "text": truncate_text(
+                            f"Tool error: {exc}", MAX_TOOL_OUTPUT_CHARS
+                        ),
+                        "is_error": True,
+                        "repeat": False,
+                        "mutating": False,
+                    }
                 tool_text = self._tool_text(result)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call["id"],
-                    "content": tool_text,
-                })
+                is_error = bool(result.isError)
+                if is_error:
+                    consecutive_tool_failures += 1
+                else:
+                    consecutive_tool_failures = 0
+                structured = getattr(result, "structuredContent", None)
+                outcome = {
+                    "name": tool_name,
+                    "text": tool_text,
+                    "is_error": is_error,
+                    "repeat": False,
+                    "mutating": tool_name in AGENT_MUTATING_TOOLS,
+                    "check_passed": (
+                        tool_name == "run_check"
+                        and not is_error
+                        and isinstance(structured, dict)
+                        and structured.get("exit_code") == 0
+                    ),
+                }
+                seen_calls[call_key] = {
+                    "digest": f"{len(tool_text)}:{tool_text[:80]}",
+                    "version": workspace_version,
+                    "repeats": 0,
+                }
                 await emit_event({
                     **activity,
-                    "status": "error" if result.isError else "completed",
+                    "status": "error" if is_error else "completed",
                 })
-                if tool_name in {
-                    "write_file",
-                    "apply_patch",
-                    "write_file_bytes",
-                    "write_selected",
-                    "delete_file",
-                    "github_pull",
-                    "github_push",
-                }:
-                    files, checkpoint = await checkpoint_workspace()
-                    await emit_event({
-                        "type": "workspace_checkpoint",
-                        "files": files,
-                        "checkpoint": checkpoint,
-                    })
+                return outcome
+
+            # Execute the round: runs of consecutive read-only tools (a
+            # model inspecting four files at once) run concurrently, while
+            # mutating tools keep strict order.
+            outcomes = []
+            position = 0
+            while position < len(tool_calls):
+                call_number_base = tool_call_count - len(tool_calls) + position + 1
+                if (
+                    tool_calls[position]["function"]["name"]
+                    in AGENT_READ_ONLY_TOOLS
+                ):
+                    batch_end = position
+                    while (
+                        batch_end < len(tool_calls)
+                        and tool_calls[batch_end]["function"]["name"]
+                        in AGENT_READ_ONLY_TOOLS
+                    ):
+                        batch_end += 1
+                    batch = [
+                        (tool_call, call_number_base + offset)
+                        for offset, tool_call in enumerate(
+                            tool_calls[position:batch_end]
+                        )
+                    ]
+                    if len(batch) == 1:
+                        single_call, single_number = batch[0]
+                        outcomes.append(
+                            await run_tool_call(single_call, single_number)
+                        )
+                    else:
+                        outcomes.extend(await asyncio.gather(*(
+                            run_tool_call(batched_call, batched_number)
+                            for batched_call, batched_number in batch
+                        )))
+                    position = batch_end
+                else:
+                    outcomes.append(await run_tool_call(
+                        tool_calls[position],
+                        call_number_base,
+                    ))
+                    position += 1
+
+            # Tool responses must follow the assistant's tool_calls order.
+            messages.extend({
+                "role": "tool",
+                "tool_call_id": tool_call["id"],
+                "content": outcome["text"],
+            } for tool_call, outcome in zip(tool_calls, outcomes))
+
+            round_mutated = False
+            for outcome in outcomes:
+                if outcome["mutating"] and not outcome["is_error"]:
+                    round_mutated = True
+                    dirty_since_check = True
+                    workspace_version += 1
+                if outcome.get("check_passed"):
+                    dirty_since_check = False
+
+            # A round made progress if it mutated the workspace, passed a
+            # check, or produced genuinely new information (not a repeat or
+            # an error). Several progress-free rounds in a row end the loop.
+            round_progress = any(
+                (outcome["mutating"] and not outcome["is_error"])
+                or outcome.get("check_passed")
+                or (not outcome["is_error"] and not outcome["repeat"])
+                for outcome in outcomes
+            )
+            no_progress_rounds = 0 if round_progress else no_progress_rounds + 1
+
+            # Checkpoints are throttled: the whole workspace used to be
+            # re-uploaded after every single write. The first mutation of
+            # a task still checkpoints immediately (crash safety for the
+            # common one-write task), later ones at most once per
+            # interval, and the checkpoint that runs after _execute_task
+            # returns remains the safety net.
+            if round_mutated and (
+                not checkpointed_this_task
+                or time.monotonic() - last_checkpoint_time
+                >= AGENT_MIN_CHECKPOINT_INTERVAL_SECONDS
+            ):
+                # The caller's checkpoint_workspace() emits its own
+                # workspace_checkpoint event.
+                await checkpoint_workspace()
+                checkpointed_this_task = True
+                last_checkpoint_time = time.monotonic()
 
     async def get_state(self, agent_id: str, email: str):
         if self._is_agent_running(agent_id):
@@ -3585,10 +3858,27 @@ class AgentManager:
             event_type = event.get("type")
             if event_type in {"preview_started", "preview_stopped"}:
                 preview_action_taken = True
-            # Persist every event to responses so the agent can be reconnected
-            # after a tab close / network interruption. Transient events
-            # (status, tool_activity, response_delta, context_window) are
-            # flushed to Supabase immediately so a reconnect can replay them.
+            # Live delivery first: the queue put is instant, while the
+            # database write no longer sits between the agent and the
+            # client's stream.
+            if on_event is not None:
+                await on_event(event)
+            # Transient events (status, response_delta, tool_activity,
+            # context_window, workspace_checkpoint) only ever go over the
+            # live stream: they used to cost one Supabase UPDATE per token,
+            # and replaying thousands of delta events made reconnects
+            # slower each run. Anything the UI needs after the fact
+            # (assistant messages, plans, task status, previews, the
+            # terminal result) is persisted below.
+            if event_type in {
+                "status",
+                "response_delta",
+                "tool_activity",
+                "context_window",
+                "workspace_checkpoint",
+                "heartbeat",
+            }:
+                return
             payload = {
                 key: value
                 for key, value in event.items()
@@ -3596,8 +3886,6 @@ class AgentManager:
             }
             self._append_event(responses, event_type, payload)
             self._save_state(agent_id, email, todos, responses)
-            if on_event is not None:
-                await on_event(event)
 
         if resume_command and not has_resumable_tasks:
             message = "The saved plan is already complete; there are no tasks to resume."
@@ -3802,7 +4090,7 @@ class AgentManager:
                 ]
 
                 async def checkpoint_workspace():
-                    return await self._checkpoint_workspace_safe(
+                    files, checkpoint = await self._checkpoint_workspace_safe(
                         session,
                         agent_id,
                         email,
@@ -3810,6 +4098,12 @@ class AgentManager:
                         responses,
                         emit_event,
                     )
+                    await emit_event({
+                        "type": "workspace_checkpoint",
+                        "files": files,
+                        "checkpoint": checkpoint,
+                    })
+                    return files, checkpoint
 
                 async def record_response(content):
                     responses["messages"].append({
@@ -3859,11 +4153,6 @@ class AgentManager:
                             f"Task '{task['title']}' failed: {exc}"
                         ) from exc
 
-                    await emit_event({
-                        "type": "workspace_checkpoint",
-                        "files": files,
-                        "checkpoint": checkpoint,
-                    })
                     task["status"] = "completed"
                     task_output = {
                         "title": task["title"],

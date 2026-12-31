@@ -2054,7 +2054,21 @@ async def agent_events(agent_id: str, request: Request, from_event: int = 0):
         # mid-run reconnect does not re-deliver old events.
         queue = _agent_event_queues.get(agent_id)
         tailed = 0
-        if queue and agent_manager._is_agent_running(agent_id):
+        if queue is not None and not agent_manager._is_agent_running(agent_id):
+            # A run that was just started may not have registered yet —
+            # the POST creates the background task and returns before the
+            # task's first await runs. Ending the stream here surfaced as
+            # "Agent response stream ended before completion" in the UI,
+            # so wait briefly for the run to appear instead.
+            yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+            deadline = time.monotonic() + 8.0
+            while (
+                not agent_manager._is_agent_running(agent_id)
+                and _agent_event_queues.get(agent_id) is queue
+                and time.monotonic() < deadline
+            ):
+                await asyncio.sleep(0.25)
+        if queue is not None and agent_manager._is_agent_running(agent_id):
             while True:
                 try:
                     drained = queue.get_nowait()

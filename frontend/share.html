@@ -10,13 +10,17 @@
      for an agent, its workspace files too. The app's own markdown
      renderer (/js/markdown.js) renders the responses exactly like in
      the chat, and no element here can write anything. -->
-<link rel="stylesheet" href="/css/styles.css?v=10">
+<link rel="stylesheet" href="/css/styles.css?v=11">
 <script src="/js/markdown.js?v=1"></script>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-serif;min-height:100vh;display:flex;flex-direction:column}
-.share-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 20px;background:#121212;border-bottom:1px solid #333}
+/* styles.css (loaded for the shared bubble classes) fixes the app body at
+   100vh with overflow hidden — here the page must scroll like any long
+   document, so a long shared conversation stays readable. */
+html{height:auto}
+body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-serif;min-height:100vh;display:flex;flex-direction:column;height:auto;overflow:visible}
+.share-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 20px;background:#121212;border-bottom:1px solid #333;position:sticky;top:0;z-index:5}
 .share-header p{margin:0;font-weight:700;font-size:16px}
 .share-header svg{width:18px;height:18px;vertical-align:-4px;margin-right:8px}
 .share-header a{color:#4da6ff;text-decoration:none;font-weight:700;font-size:14px}

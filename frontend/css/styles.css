@@ -1143,6 +1143,66 @@ main {
     40% { opacity: 1; }
 }
 
+/* Thinking disclosure: the live activity log of a running agent, under
+   the conversation. The summary pill carries the latest status ("what
+   the agent is doing"); clicking it expands the streamed activity —
+   status lines and tool chips in the order they happened. */
+.agent-thinking {
+    align-self: flex-start;
+    max-width: 94%;
+    margin: 2px 0 6px;
+    border: 1px solid #33373f;
+    border-radius: 12px;
+    background: #1d2025;
+}
+
+.agent-thinking-summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 6px 10px;
+    user-select: none;
+}
+
+.agent-thinking-summary::-webkit-details-marker {
+    display: none;
+}
+
+.agent-thinking-summary::after {
+    content: "▾";
+    color: #9a9a9a;
+    font-size: 10px;
+    margin-left: 8px;
+    display: inline-block;
+    transition: transform 0.15s ease;
+}
+
+.agent-thinking[open] .agent-thinking-summary::after {
+    transform: rotate(180deg);
+}
+
+.agent-thinking-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+    padding: 4px 12px 10px;
+    max-height: 280px;
+    overflow-y: auto;
+    border-top: 1px solid #2b2f36;
+}
+
+.agent-thinking-line {
+    color: #9aa7b4;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+/* In the main chat the disclosure sits above the assistant bubble, so it
+   aligns with it (right). */
+.chat-thinking {
+    align-self: flex-end;
+}
+
 .agent-folder {
     color: #9dc7ff;
     font-weight: 700;

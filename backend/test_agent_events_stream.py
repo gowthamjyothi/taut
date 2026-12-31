@@ -158,6 +158,59 @@ class AgentEventsStreamTests(unittest.IsolatedAsyncioTestCase):
             ["answer one", "answer two", "answer three"],
         )
 
+    async def test_just_started_run_is_waited_for(self):
+        """The startup race: the queue exists but the background run has
+        not registered yet. The stream must wait for it instead of ending
+        before the first event ("Agent response stream ended before
+        completion")."""
+        stored = []
+        project = {
+            "id": "agent-1",
+            "responses": {
+                "messages": [],
+                "task_outputs": {},
+                "events": stored,
+                "selected_files": [],
+                "workspace_snapshot": None,
+                "preview": None,
+            },
+        }
+        running = {"value": False}
+        manager = self._fake_manager(project, running)
+        queue = asyncio.Queue()
+        server_module._agent_event_queues["agent-1"] = queue
+
+        async def background_run():
+            # The agent registers as running slightly after the queue was
+            # created (POST /agent/{id} returns before the task's first
+            # await), then emits and finishes. Finishing pops the queue,
+            # like the real run's done-callback does.
+            await asyncio.sleep(0.05)
+            running["value"] = True
+            await queue.put({"type": "assistant_message", "content": "answer one"})
+            stored.append(
+                {"type": "assistant_message", "payload": {"content": "answer one"}}
+            )
+            running["value"] = False
+            server_module._agent_event_queues.pop("agent-1", None)
+
+        agent_task = asyncio.create_task(background_run())
+        try:
+            with patch.object(server_module, "agent_manager", manager):
+                events = await self._collect("agent-1", from_event=0)
+        finally:
+            await agent_task
+            server_module._agent_event_queues.pop("agent-1", None)
+
+        self.assertEqual(
+            [
+                event.get("content")
+                for event in events
+                if event.get("type") != "heartbeat"
+            ],
+            ["answer one"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

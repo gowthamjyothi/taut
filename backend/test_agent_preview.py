@@ -350,7 +350,11 @@ class AgentPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(trimmed)
         self.assertEqual([item["role"] for item in messages], ["system", "user"])
-        self.assertIn("older tool-call details were omitted", messages[1]["content"])
+        # Trimmed rounds leave an activity digest behind (not a bare
+        # "content was omitted" note), so the model knows what it read.
+        self.assertIn("[Earlier activity summary]", messages[1]["content"])
+        self.assertIn("called tool", messages[1]["content"])
+        self.assertIn("x" * 120, messages[1]["content"])
         self.assertLessEqual(used_tokens, base_tokens + 200)
 
     def test_tool_error_is_returned_for_agent_retry(self):
