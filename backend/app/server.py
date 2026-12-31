@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
+    JSONResponse,
     RedirectResponse,
     Response,
     StreamingResponse,
@@ -1312,6 +1313,83 @@ async def byok_page(request: Request):
     if not request.session.get("email"):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "byok.html")
+
+
+# --- Mobile app (PWA) ---------------------------------------------------
+# The installable mobile client: same session, same APIs, phone UI.
+# Served from the same origin as the API so the session cookie and the
+# Google/GitHub sign-in redirects keep working exactly as on desktop.
+@app.get("/mobile")
+@app.get("/mobile.html")
+async def mobile_app(request: Request):
+    if not request.session.get("email"):
+        return FileResponse(FRONTEND_DIR / "auth.html")
+    return FileResponse(FRONTEND_DIR / "mobile.html")
+
+
+MOBILE_MANIFEST = {
+    "name": "TAUT",
+    "short_name": "TAUT",
+    "description": "TAUT mobile — chats, agents, MCP and voice commands.",
+    "start_url": "/mobile",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#000000",
+    "theme_color": "#000000",
+    "icons": [
+        {
+            "src": "/icons/mobile-icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any",
+        },
+        {
+            "src": "/icons/mobile-icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any",
+        },
+        {
+            "src": "/icons/mobile-icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable",
+        },
+    ],
+}
+
+# A pass-through service worker: enough for the install prompt, and it
+# never caches, so streaming responses and API calls always hit the
+# network (a stale cached shell would be worse than no cache at all).
+MOBILE_SW_JS = """// TAUT mobile service worker: pass-through, no caching.
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+self.addEventListener("fetch", (event) => {
+  event.respondWith(fetch(event.request));
+});
+"""
+
+
+@app.get("/mobile-manifest.json")
+def mobile_manifest():
+    return JSONResponse(
+        MOBILE_MANIFEST,
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/mobile-sw.js")
+def mobile_service_worker():
+    return Response(
+        MOBILE_SW_JS,
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
 
 @app.get("/api/byok")
 def get_byok(request: Request):
@@ -3598,16 +3676,79 @@ async def _upsert_google_account(email: str, token_data: dict, userinfo: dict):
             pass
 
 
+def _auth_error_page(
+    title: str,
+    detail: str,
+    *,
+    status_code: int = 400,
+    retry_path: str | None = "/api/auth/google",
+    redirect_uri: str | None = None,
+) -> HTMLResponse:
+    """A readable error page for the browser lanes of the OAuth flows.
+
+    The Google sign-in runs as page navigations, so failures used to
+    surface as raw JSON ({"detail": ...}) — unreadable for a human and
+    unactionable. This page names the problem, offers a retry, and (for
+    setup problems) shows the exact redirect URI that must be listed in
+    the provider's console.
+    """
+    retry = ""
+    if retry_path:
+        retry = (
+            f'<a class="retry" href="{retry_path}">Try the sign-in again</a>'
+        )
+    elif status_code < 500:
+        retry = '<a class="retry" href="/">Back to TAUT</a>'
+    uri_note = ""
+    if redirect_uri:
+        uri_note = (
+            "<p class='note'>The redirect URI this origin sends is "
+            f"<code>{redirect_uri}</code> — it must be listed under "
+            "Google Cloud Console &rarr; APIs &amp; Services &rarr; "
+            "Credentials &rarr; <em>Authorized redirect URIs</em>.</p>"
+        )
+    return HTMLResponse(
+        status_code=status_code,
+        content=f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign-in problem — TAUT</title>
+<style>
+  body {{ margin:0; background:#000; color:#fff; font-family:Arial,sans-serif;
+         display:flex; min-height:100vh; align-items:center; justify-content:center; }}
+  .card {{ max-width:480px; padding:32px 28px; margin:16px; border:1px solid #fff;
+          border-radius:16px; box-shadow:0 0 14px #ffffff55; background:#000; }}
+  h1 {{ font-size:20px; margin:0 0 12px; }}
+  p {{ color:#c9c9d2; font-size:15px; line-height:1.5; margin:0 0 14px; }}
+  p.note {{ color:#9a9aa4; font-size:13px; }}
+  code {{ background:#16161c; border:1px solid #26262c; border-radius:6px;
+         padding:2px 6px; font-size:12px; word-break:break-all; }}
+  .retry {{ display:inline-block; margin-top:6px; padding:11px 18px; border-radius:12px;
+           border:1px solid #fff; color:#fff; text-decoration:none; font-weight:600; }}
+</style></head>
+<body><div class="card">
+  <h1>{title}</h1>
+  <p>{detail}</p>
+  {uri_note}
+  {retry}
+</div></body></html>""",
+    )
+
+
 @app.get("/api/auth/google")
 async def google_login(request: Request):
     config = _google_env_config()
     if config is None:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Google login is not configured: set the google_client_id "
-                "and google_client_secret environment variables"
-            ),
+        # A browser (or the mobile app's WebView) lands here after
+        # clicking "Sign in with Google": raw JSON is not an answer a
+        # human can act on, so explain what is missing and what to do.
+        return _auth_error_page(
+            "Google sign-in is not configured",
+            "This TAUT deployment has no Google OAuth client: set the "
+            "<code>google_client_id</code> and "
+            "<code>google_client_secret</code> environment variables on "
+            "the Render service, then try again.",
+            redirect_uri=_google_redirect_uri(request),
         )
     state = secrets.token_urlsafe(24)
     redirect_uri = _google_redirect_uri(request)
@@ -3622,15 +3763,25 @@ async def google_login(request: Request):
 async def google_callback(request: Request, code: str, state: str = ""):
     expected_state = request.session.pop("google_oauth_state", None)
     if not expected_state or state != expected_state:
-        raise HTTPException(
-            status_code=400,
-            detail="The Google sign-in expired; start the login again",
+        # Most often the session cookie was lost on the way through
+        # Google (different browser, cookies cleared, or the sign-in
+        # older than the session's day) — a retry fixes it.
+        return _auth_error_page(
+            "The Google sign-in expired",
+            "This sign-in link is no longer valid — the session that "
+            "started it is gone (cookies were cleared, a different "
+            "browser finished it, or it took longer than a day). "
+            "Starting again takes a few seconds.",
         )
     config = _google_env_config()
     if config is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Google login is not configured",
+        return _auth_error_page(
+            "Google sign-in is not configured",
+            "This TAUT deployment has no Google OAuth client: set the "
+            "<code>google_client_id</code> and "
+            "<code>google_client_secret</code> environment variables on "
+            "the Render service, then try again.",
+            redirect_uri=_google_redirect_uri(request),
         )
     redirect_uri = (
         request.session.pop("google_redirect_uri", None)
@@ -3642,18 +3793,25 @@ async def google_callback(request: Request, code: str, state: str = ""):
         )
         userinfo = await fetch_google_userinfo(token_data["access_token"])
     except GoogleError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _auth_error_page(
+            "Google refused the sign-in",
+            f"{exc} — starting the sign-in again usually fixes a "
+            "one-time code that was already used or expired.",
+        )
     except httpx.TimeoutException as exc:
-        raise HTTPException(
+        return _auth_error_page(
+            "Google did not answer in time",
+            "The request to Google timed out; check your internet "
+            "connection and try again.",
             status_code=504,
-            detail="Google request timed out; check your internet connection and try again.",
-        ) from exc
+        )
 
     google_email = (userinfo.get("email") or "").strip()
     if not google_email or not userinfo.get("email_verified", True):
-        raise HTTPException(
-            status_code=400,
-            detail="Google did not return a verified account email",
+        return _auth_error_page(
+            "The Google account has no verified email",
+            "Google did not return a verified account email, so TAUT "
+            "cannot use this account.",
         )
 
     await _upsert_google_account(google_email, token_data, userinfo)

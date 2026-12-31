@@ -522,3 +522,67 @@ workspaces you trust. The Chromium browser is installed during the build
 (`playwright install chromium`); point `TAUT_BROWSER_PROFILE_DIR` at a
 persistent disk to keep logins across deploys. Local development uses the
 same loopback previews through the same proxy.
+
+## TAUT mobile app (PWA)
+
+`/mobile` serves an installable phone client of the same product: every
+feature runs against the same backend, session, and tables — only the UI
+is new. Sign in on the phone at `https://taut.twss.shop/mobile` (Google or
+GitHub, same accounts as desktop), and the tab bar offers **Chats**,
+**Agents**, **MCP**, and **Settings**.
+
+- **Chats** — create, open, and stream chats exactly like the desktop
+  composer: the reply streams as markdown (shared `js/markdown.js`
+  renderer, so tables, code blocks with Copy, lists, and headings render
+  identically), the *Thinking* disclosure shows live tool statuses, tool
+  cards (sources, files) stream under the reply, `ask_user` question
+  cards collect answers, the **📎** button uploads text files into the
+  chat workspace, the Files sheet lists and downloads them, effort
+  (low/medium/high/max) is a composer chip, and finished replies get the
+  two follow-up pills. The **Share** action publishes the same public
+  `/share/{id}` link.
+- **Agents** — the agent window streams the emitted plan as a live
+  checklist (active task pulsing, completed checked), tool activity,
+  response deltas, and workspace checkpoints; Stop cancels a run; the
+  plugins sheet toggles the same catalog (`GET /api/plugins`) including
+  the GitHub App authorize link; the agent files sheet lists the
+  workspace, downloads files, and saves the selected-files set.
+  Reconnects resume from the last seen event (`from_event`), and a state
+  poller takes over if the live stream is lost.
+- **MCP** — add and remove MCP servers by URL on the phone; the same
+  `taut_mcp_servers` store, the same `mcp__<server>__<tool>` functions
+  in every chat and agent run.
+- **Voice** — the composer mic records a WAV (16 kHz mono, silence-based
+  end detection) and transcribes it with Sarvam `saaras:v4`
+  (`POST https://api.sarvam.ai/speech-to-text`, `mode` transcribe or
+  translate). Say **“Taut”** — the recognizers often return *tot, tout,
+  taught, thought, टॉट* — to wake the app hands-free: the wake listener
+  prefers the browser's on-device SpeechRecognition (free) and falls
+  back to Sarvam chunk transcription when unavailable. The transcript
+  lands in the composer of the open view and can auto-send. The Sarvam
+  key is stored in the phone's local storage (Settings → Voice) and is
+  only sent to Sarvam.
+- **Install** — `/mobile-manifest.json` + a pass-through
+  `/mobile-sw.js` (never caches, so streams always hit the network) make
+  the page installable to the home screen ("Add to Home Screen" on iOS,
+  the install prompt on Android/Chrome).
+
+Backend additions: `GET /mobile` (auth-gated `frontend/mobile.html`),
+`GET /mobile-manifest.json`, `GET /mobile-sw.js`, and the two app icons
+under `frontend/icons/`.
+
+### Google sign-in on mobile and readable error pages
+
+The Google OAuth redirect URI follows the visiting origin —
+`https://taut.twss.shop/api/auth/google/callback` in production (pin it
+with the `google_redirect_uri` environment variable when a proxy does
+not forward `x-forwarded-proto`/`Host`). Both Google routes now answer
+sign-in failures with a readable dark error page instead of raw JSON:
+a missing `google_client_id`/`google_client_secret` (naming the env
+vars and the redirect URI to register in Google Cloud Console), an
+expired or replayed sign-in state, a refused code exchange, or a
+timeout — each with a retry link. The Android app additionally
+presents itself as the phone's Chrome (the WebView's `; wv`
+user-agent marker is stripped at startup), because accounts.google.com
+rejects OAuth requests from embedded user agents with its generic
+"400 … malformed" page.
