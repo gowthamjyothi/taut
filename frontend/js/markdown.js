@@ -1,0 +1,232 @@
+// TAUT's shared markdown renderer.
+//
+// Loaded by index.html (the app) and by share.html (the public read-only
+// share page), so a response renders identically in both places. Every
+// function here is a pure DOM-string builder: model output is always
+// escaped first (see escapeHtml) and only known formatting tags are
+// added around the escaped text, so model output can never inject raw
+// HTML.
+
+function escapeHtml(text)
+{
+    return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function renderInlineMarkdown(text)
+{
+    let html = escapeHtml(text);
+    const code_spans = [];
+    html = html.replace(/`([^`]+)`/g, (match, code) => {
+        code_spans.push(code);
+        return `\u0000${code_spans.length - 1}\u0000`;
+    });
+    html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    html = html.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+    html = html.replace(
+        /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+    html = html.replace(/\u0000(\d+)\u0000/g, (match, index) =>
+        `<code>${code_spans[Number(index)]}</code>`);
+    return html;
+}
+
+function buildCodeBlockHtml(language, code)
+{
+    const safe_language = escapeHtml(language || "code");
+    return (
+        '<div class="code-block">'
+        + `<div class="code-head"><span class="code-lang">${safe_language}</span>`
+        + '<button type="button" class="code-copy">Copy</button></div>'
+        + `<pre><code>${escapeHtml(code)}</code></pre></div>`
+    );
+}
+
+function buildTableHtml(header, rows)
+{
+    const head = header.map(cell => `<th>${cell}</th>`).join("");
+    const body = rows.map(
+        row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`
+    ).join("");
+    return (
+        '<div class="md-table-wrap"><table class="md-table">'
+        + `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
+    );
+}
+
+function splitTableRow(line)
+{
+    return line
+        .replace(/^\s*\|/, "")
+        .replace(/\|\s*$/, "")
+        .split("|")
+        .map(cell => renderInlineMarkdown(cell.trim()));
+}
+
+function isTableSeparator(line)
+{
+    return line.includes("-") && /^[\s|:-]+$/.test(line);
+}
+
+function renderMarkdown(source)
+{
+    const lines = String(source ?? "").split(/\r?\n/);
+    const out = [];
+    let paragraph = [];
+    let list = null;          // {type: "ul"|"ol", items: []}
+    let quote_lines = null;
+    let table = null;         // {header: [], rows: []}
+    let code_lines = null;    // non-null while inside a ``` fence
+    let code_language = "";
+
+    const flushParagraph = () => {
+        if (paragraph.length) {
+            out.push(`<p>${paragraph.map(renderInlineMarkdown).join("<br>")}</p>`);
+            paragraph = [];
+        }
+    };
+    const flushList = () => {
+        if (list) {
+            const items = list.items
+                .map(item => `<li>${renderInlineMarkdown(item)}</li>`)
+                .join("");
+            out.push(`<${list.type}>${items}</${list.type}>`);
+            list = null;
+        }
+    };
+    const flushQuote = () => {
+        if (quote_lines) {
+            out.push(`<blockquote>${renderMarkdown(quote_lines.join("\n"))}</blockquote>`);
+            quote_lines = null;
+        }
+    };
+    const flushTable = () => {
+        if (table) {
+            out.push(buildTableHtml(table.header, table.rows));
+            table = null;
+        }
+    };
+    const flushBlocks = () => {
+        flushParagraph();
+        flushList();
+        flushQuote();
+        flushTable();
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (code_lines !== null) {
+            if (/^\s*```/.test(line)) {
+                out.push(buildCodeBlockHtml(code_language, code_lines.join("\n")));
+                code_lines = null;
+                code_language = "";
+            } else {
+                code_lines.push(line);
+            }
+            continue;
+        }
+
+        const fence = line.match(/^\s*```(\S*)\s*$/);
+        if (fence) {
+            flushBlocks();
+            code_lines = [];
+            code_language = fence[1] || "";
+            continue;
+        }
+
+        // A table starts at a | line whose next line is a separator.
+        if (!table && trimmed.includes("|") && i + 1 < lines.length) {
+            const next = lines[i + 1].trim();
+            if (next.includes("|") && isTableSeparator(next)) {
+                flushBlocks();
+                table = {header: splitTableRow(trimmed), rows: []};
+                i += 1; // consume the separator row
+                continue;
+            }
+        }
+        if (table) {
+            if (trimmed.includes("|")) {
+                if (!isTableSeparator(trimmed)) {
+                    table.rows.push(splitTableRow(trimmed));
+                }
+                continue;
+            }
+            flushTable();
+        }
+
+        if (!trimmed) {
+            flushBlocks();
+            continue;
+        }
+
+        const heading = line.match(/^(#{1,6})\s+(.*)$/);
+        if (heading) {
+            flushBlocks();
+            out.push(
+                `<h${heading[1].length}>${renderInlineMarkdown(heading[2])}</h${heading[1].length}>`
+            );
+            continue;
+        }
+
+        if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) {
+            flushBlocks();
+            out.push("<hr>");
+            continue;
+        }
+
+        const quote = line.match(/^\s*>\s?(.*)$/);
+        if (quote) {
+            flushParagraph();
+            flushList();
+            flushTable();
+            if (!quote_lines) quote_lines = [];
+            quote_lines.push(quote[1]);
+            continue;
+        }
+
+        const unordered = line.match(/^\s*[-*]\s+(.*)$/);
+        if (unordered) {
+            flushParagraph();
+            flushQuote();
+            flushTable();
+            if (!list || list.type !== "ul") {
+                flushList();
+                list = {type: "ul", items: []};
+            }
+            list.items.push(unordered[1]);
+            continue;
+        }
+
+        const ordered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+        if (ordered) {
+            flushParagraph();
+            flushQuote();
+            flushTable();
+            if (!list || list.type !== "ol") {
+                flushList();
+                list = {type: "ol", items: []};
+            }
+            list.items.push(ordered[1]);
+            continue;
+        }
+
+        flushList();
+        flushQuote();
+        flushTable();
+        paragraph.push(line);
+    }
+
+    if (code_lines !== null) {
+        // A still-open fence (mid-stream chunk) renders what we have.
+        out.push(buildCodeBlockHtml(code_language, code_lines.join("\n")));
+    }
+    flushBlocks();
+    return out.join("");
+}

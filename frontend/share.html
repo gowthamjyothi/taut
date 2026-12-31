@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TAUT — shared conversation</title>
+<meta name="description" content="A TAUT chat or agent shared as a public read-only page.">
+<!-- The public share page: no TAUT login. share.html fetches
+     /api/share/{id} and renders the requests and responses read-only —
+     for an agent, its workspace files too. The app's own markdown
+     renderer (/js/markdown.js) renders the responses exactly like in
+     the chat, and no element here can write anything. -->
+<link rel="stylesheet" href="/css/styles.css?v=10">
+<script src="/js/markdown.js?v=1"></script>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+.share-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 20px;background:#121212;border-bottom:1px solid #333}
+.share-header p{margin:0;font-weight:700;font-size:16px}
+.share-header svg{width:18px;height:18px;vertical-align:-4px;margin-right:8px}
+.share-header a{color:#4da6ff;text-decoration:none;font-weight:700;font-size:14px}
+.share-main{flex:1;width:min(880px,100%);margin:0 auto;padding:18px 16px 48px;display:flex;flex-direction:column;gap:14px}
+.share-banner{display:flex;justify-content:space-between;gap:14px;align-items:flex-start;background:#252525;border:1px solid #3d3d3d;border-radius:12px;padding:14px 16px}
+.share-banner h1{font-size:18px;margin:0 0 4px;overflow-wrap:anywhere}
+.share-by{margin:0;color:#9a9a9a;font-size:13px}
+.share-by b{color:#ddd;font-weight:700}
+.share-badge{flex:none;background:#24272c;border:1px solid #33373f;color:#bbb;border-radius:20px;padding:4px 12px;font-size:12px;font-weight:700;white-space:nowrap}
+.share-messages{display:flex;flex-direction:column;gap:10px}
+/* The app's own bubble classes (chat-message / user-message /
+   assistant-message / markdown-body) come from styles.css; only the
+   meta row under each response is defined here. */
+.response-meta{display:flex;justify-content:space-between;align-items:center;gap:10px;max-width:80%;padding:0 2px;margin-top:-6px}
+.response-time{color:#8a8a8a;font-size:11px}
+.response-actions{display:flex;gap:6px}
+.response-action{background:#24272c;color:#ccc;border:1px solid #33373f;border-radius:6px;padding:3px 10px;font:700 11px Arial,Helvetica,sans-serif;cursor:pointer}
+.response-action:hover{border-color:#555;color:#fff}
+/* The image panel the side worker saved beside a reply */
+.share-panel{align-self:flex-start;max-width:80%;background:#24272c;border:1px solid #33373f;border-radius:12px;padding:10px 12px}
+.share-panel-label{margin:0 0 8px;font-size:12px;font-weight:700;color:#c9c9c9}
+.share-panel-images{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.share-panel-images figure{margin:0;flex:none;max-width:180px}
+.share-panel-images img{display:block;width:180px;height:120px;object-fit:cover;border-radius:8px;background:#1a1a1a}
+.share-panel-images figcaption{font-size:10px;color:#9a9a9a;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Agent files: read-only list plus the one-click zip */
+.share-files{background:#252525;border:1px solid #3d3d3d;border-radius:12px;padding:14px 16px}
+.share-files h2{font-size:15px;margin:0 0 10px}
+.share-files a{color:#4da6ff;text-decoration:none}
+.share-files-list{display:flex;flex-direction:column;gap:6px;font-size:13px}
+.share-files-list a{color:#4da6ff;text-decoration:none;overflow-wrap:anywhere}
+.share-files-list a:hover{text-decoration:underline}
+.share-files-list span.dir{color:#8a8a8a}
+.share-empty{color:#9a9a9a;text-align:center;padding:64px 12px;font-size:15px}
+.share-error{color:#ff9d9d;text-align:center;padding:8px 2px 0;font-size:14px;max-width:80%;align-self:center}
+@media(max-width:700px){
+ .chat-message{max-width:94%}
+ .response-meta,.share-panel{max-width:94%}
+ .share-banner{flex-direction:column}
+ .share-badge{align-self:flex-start}
+}
+</style>
+</head>
+<body>
+<header class="share-header">
+    <p><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M2 14Q12 6 22 14"/><circle cx="2" cy="14" r="1.8" fill="currentColor"/><circle cx="22" cy="14" r="1.8" fill="currentColor"/></svg>TAUT</p>
+    <a href="/">Open TAUT</a>
+</header>
+<main class="share-main">
+    <div class="share-banner" id="share-banner" hidden>
+        <div>
+            <h1 id="share-title">Shared chat</h1>
+            <p class="share-by">Shared by <b id="share-username"></b></p>
+        </div>
+        <span class="share-badge" id="share-badge">Read-only</span>
+    </div>
+    <div class="share-messages" id="share-messages">
+        <div class="share-empty" id="share-empty">Loading the shared conversation…</div>
+    </div>
+    <p class="share-error" id="share-error" hidden></p>
+    <section class="share-files" id="share-files" hidden>
+        <h2>Files this agent built</h2>
+        <p style="margin:0 0 10px;font-size:13px;color:#9a9a9a">
+            <a id="share-zip" href="#">Download all files (.zip)</a>
+        </p>
+        <div class="share-files-list" id="share-files-list"></div>
+    </section>
+</main>
+<script>
+(function () {
+    "use strict";
+
+    var SHARE_ID = decodeURIComponent(
+        window.location.pathname.replace(/^\/share\/?/, "").replace(/\/+$/, "")
+    );
+
+    function formatMessageTime(iso)
+    {
+        if (!iso) return "";
+        var date = new Date(iso);
+        if (isNaN(date.getTime())) return "";
+        return date.toLocaleString(undefined, {
+            day: "numeric", month: "short", year: "numeric",
+            hour: "2-digit", minute: "2-digit"
+        });
+    }
+
+    function buildResponseMeta(text, createdAt)
+    {
+        var meta = document.createElement("div");
+        meta.className = "response-meta";
+        var time = document.createElement("span");
+        time.className = "response-time";
+        time.textContent = formatMessageTime(createdAt);
+        var actions = document.createElement("div");
+        actions.className = "response-actions";
+        var copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "response-action";
+        copy.textContent = "Copy";
+        copy.onclick = function () {
+            var done = function () {
+                copy.textContent = "Copied";
+                setTimeout(function () { copy.textContent = "Copy"; }, 1500);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done, done);
+            } else {
+                done();
+            }
+        };
+        var download = document.createElement("button");
+        download.type = "button";
+        download.className = "response-action";
+        download.textContent = "Download";
+        download.onclick = function () {
+            var stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+            var blob = new Blob([text], {type: "text/markdown"});
+            var link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "taut-response-" + stamp + ".md";
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(function () { URL.revokeObjectURL(link.href); }, 5000);
+        };
+        actions.append(copy, download);
+        meta.append(time, actions);
+        return meta;
+    }
+
+    // The image panel saved beside a reply: the pictures (with their
+    // sources) the side worker picked for that prompt, read-only.
+    function safeImageSrc(url)
+    {
+        try {
+            var parsed = new URL(url, window.location.origin);
+            return parsed.protocol === "http:" || parsed.protocol === "https:"
+                ? parsed.href : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function buildImagePanel(panel)
+    {
+        var images = (panel && Array.isArray(panel.images) ? panel.images : [])
+            .map(function (item) { return item && safeImageSrc(item.url) ? item : null; })
+            .filter(Boolean);
+        if (!images.length) return null;
+        var box = document.createElement("div");
+        box.className = "share-panel";
+        var label = document.createElement("p");
+        label.className = "share-panel-label";
+        label.textContent = panel.topic
+            ? "Images for: " + panel.topic
+            : "Images from this prompt";
+        var row = document.createElement("div");
+        row.className = "share-panel-images";
+        images.forEach(function (item) {
+            var figure = document.createElement("figure");
+            var img = document.createElement("img");
+            img.src = safeImageSrc(item.url);
+            img.alt = item.alt || "Topic image";
+            img.loading = "lazy";
+            img.referrerPolicy = "no-referrer";
+            figure.append(img);
+            var caption = document.createElement("figcaption");
+            caption.textContent = item.source_name || item.alt || "";
+            if (caption.textContent) figure.append(caption);
+            row.append(figure);
+        });
+        box.append(label, row);
+        return box;
+    }
+
+    function renderFiles(files)
+    {
+        var section = document.getElementById("share-files");
+        var list = document.getElementById("share-files-list");
+        var zip = document.getElementById("share-zip");
+        if (!SHARE_ID) return;
+        var paths = (files || []).filter(function (path) {
+            return typeof path === "string" && path;
+        });
+        if (!paths.length) return;
+        zip.href = "/api/share/" + encodeURIComponent(SHARE_ID) + "/files.zip";
+        list.replaceChildren();
+        paths.forEach(function (path) {
+            if (path.endsWith("/")) {
+                var dir = document.createElement("span");
+                dir.className = "dir";
+                dir.textContent = path;
+                list.append(dir);
+                return;
+            }
+            var link = document.createElement("a");
+            link.href = "/api/share/" + encodeURIComponent(SHARE_ID)
+                + "/files/" + path.split("/").map(encodeURIComponent).join("/");
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = path;
+            list.append(link);
+        });
+        section.hidden = false;
+    }
+
+    function render(data)
+    {
+        document.getElementById("share-title").textContent =
+            (data.kind === "agent" ? "Shared agent: " : "Shared chat: ")
+            + (data.title || (data.kind === "agent" ? "Agent" : "Chat"));
+        document.getElementById("share-username").textContent =
+            data.username || "a TAUT user";
+        document.getElementById("share-badge").textContent =
+            data.kind === "agent" ? "Read-only · files" : "Read-only";
+        document.getElementById("share-banner").hidden = false;
+
+        var box = document.getElementById("share-messages");
+        var empty = document.getElementById("share-empty");
+        if (empty) empty.remove();
+
+        (data.messages || []).forEach(function (message) {
+            if (!message || typeof message.content !== "string") return;
+            if (message.role === "image") {
+                var panel = buildImagePanel(message.panel);
+                if (panel) box.append(panel);
+                return;
+            }
+            if (message.role !== "user" && message.role !== "assistant") return;
+            var bubble = document.createElement("div");
+            bubble.className = "chat-message "
+                + message.role + "-message";
+            if (message.role === "assistant") {
+                bubble.classList.add("markdown-body");
+                bubble.innerHTML = renderMarkdown(message.content);
+                box.append(bubble);
+                // Under each response: the time it was saved (from the
+                // database) plus copy and download — read-only actions.
+                box.append(buildResponseMeta(message.content, message.created_at));
+                return;
+            }
+            bubble.textContent = message.content;
+            box.append(bubble);
+        });
+
+        if (data.kind === "agent") renderFiles(data.files);
+        if (!box.childElementCount) {
+            var none = document.createElement("div");
+            none.className = "share-empty";
+            none.textContent = "This conversation is empty.";
+            box.append(none);
+        }
+    }
+
+    function showError(message)
+    {
+        var empty = document.getElementById("share-empty");
+        if (empty) empty.textContent = message;
+        var error = document.getElementById("share-error");
+        if (error) {
+            error.textContent = message;
+            error.hidden = false;
+        }
+    }
+
+    if (!SHARE_ID) {
+        showError("No shared chat was selected. Open the share link from TAUT.");
+        return;
+    }
+    fetch("/api/share/" + encodeURIComponent(SHARE_ID))
+        .then(function (response) {
+            if (!response.ok) {
+                return response.json().catch(function () { return {}; }).then(function (data) {
+                    throw new Error(data.detail || "This chat could not be loaded.");
+                });
+            }
+            return response.json();
+        })
+        .then(render)
+        .catch(function (error) {
+            showError(error.message || "This chat could not be loaded.");
+        });
+})();
+</script>
+</body>
+</html>

@@ -56,8 +56,9 @@ class HomePageRouteTests(unittest.IsolatedAsyncioTestCase):
         html = (server_module.FRONTEND_DIR / "home.html").read_text(encoding="utf-8")
         # Gmail, Calendar and Tasks examples go through the same chat
         # bridge as the other examples (the Google tools are normal chat
-        # tools).
-        self.assertIn("<h3>Google</h3>", html)
+        # tools). The group also carries the Drive / Docs / Sheets /
+        # Slides and GitHub examples.
+        self.assertIn("<h3>Google and GitHub</h3>", html)
         self.assertIn("Send an email", html)
         self.assertIn("calendar event", html)
         self.assertIn("Google Tasks", html)

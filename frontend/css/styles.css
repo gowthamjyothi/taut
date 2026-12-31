@@ -2570,3 +2570,156 @@ main {
     font-size: 12px;
     margin: 0;
 }
+
+/* --- Response meta: the saved time plus copy / download under a reply ---
+   The time is the created_at the server stored with the response (it
+   rides the stream's complete event live, and get_chat on reload). */
+.response-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    align-self: flex-end;
+    max-width: 80%;
+    padding: 0 2px;
+    margin-top: -4px;
+}
+
+.response-time {
+    color: #8a8a8a;
+    font-size: 11px;
+}
+
+.response-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.response-action {
+    background: #24272c;
+    color: #ccc;
+    border: 1px solid #33373f;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font: 700 11px Arial, Helvetica, sans-serif;
+    cursor: pointer;
+}
+
+.response-action:hover {
+    border-color: #555;
+    color: #fff;
+}
+
+/* The Share button in the chat and agent composer headers: one click
+   creates the public read-only link (share.html, no login needed). */
+.share-btn {
+    margin-left: auto;
+    background: #24272c;
+    color: #ccc;
+    border: 1px solid #33373f;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font: 700 11px Arial, Helvetica, sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.share-btn:hover {
+    border-color: #555;
+    color: #fff;
+}
+
+.share-btn + .byok-link {
+    margin-left: 0;
+}
+
+/* The share dialog: the public link, ready to copy or open. */
+.share-dialog {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.6);
+    padding: 16px;
+}
+
+.share-dialog[hidden] {
+    display: none;
+}
+
+.share-card {
+    width: min(560px, 100%);
+    background: #252525;
+    border: 1px solid #3d424b;
+    border-radius: 12px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.share-card-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.share-card-note {
+    margin: 0;
+    color: #9a9a9a;
+    font-size: 13px;
+}
+
+.share-card-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.share-card-row input {
+    flex: 1;
+    min-width: 0;
+    background: #1e2024;
+    border: 1px solid #3d424b;
+    border-radius: 6px;
+    color: #ddd;
+    padding: 8px 10px;
+    font-size: 13px;
+}
+
+.share-card-row button,
+.share-card-row a {
+    flex: none;
+    background: #fff;
+    color: #111;
+    border: 0;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font: 700 12px Arial, Helvetica, sans-serif;
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.share-card-error {
+    margin: 0;
+    color: #ff9d9d;
+    font-size: 13px;
+}
+
+.share-card > button:last-child {
+    align-self: flex-end;
+    background: #24272c;
+    color: #ccc;
+    border: 1px solid #33373f;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font: 700 12px Arial, Helvetica, sans-serif;
+    cursor: pointer;
+}
+
+@media (max-width: 700px) {
+    .response-meta {
+        max-width: 94%;
+    }
+}

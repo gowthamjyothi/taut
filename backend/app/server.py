@@ -185,7 +185,14 @@ def chat_row_entries(row):
             message.get("role") in {"user", "assistant"}
             and isinstance(message.get("content"), str)
         ):
-            entries.append({"role": message["role"], "content": message["content"]})
+            entry = {"role": message["role"], "content": message["content"]}
+            # The time the response was saved, written by _chat_stream:
+            # kept here so a reload (and the public share view) can show
+            # it under the reply. Old rows without it simply render none.
+            created_at = message.get("created_at")
+            if isinstance(created_at, str) and created_at:
+                entry["created_at"] = created_at
+            entries.append(entry)
         elif message.get("role") == "image":
             panel = _clean_topic_panel(message.get("panel"))
             if panel is not None:
@@ -844,6 +851,9 @@ def chat_tool_status(name: str) -> str:
     return "Using the web..."
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
+# The shared markdown renderer (/js/markdown.js) is loaded by the app and
+# by the public share page, so a response renders identically in both.
+app.mount("/js", StaticFiles(directory=FRONTEND_DIR / "js"), name="js")
 
 
 @app.on_event("startup")
@@ -1255,22 +1265,37 @@ async def _chat_stream(
             except Exception:
                 saved_entries = chat_row_entries(chat_row)
             panels_by_user: dict[int, dict] = {}
+            times_by_user: dict[int, str] = {}
+            times_by_reply: dict[int, str] = {}
             user_index = 0
+            reply_index = 0
             for entry in saved_entries:
                 if entry["role"] == "user":
                     user_index += 1
+                    times_by_user[user_index] = entry.get("created_at") or ""
+                elif entry["role"] == "assistant":
+                    reply_index += 1
+                    times_by_reply[reply_index] = entry.get("created_at") or ""
                 elif entry["role"] == "image":
                     panels_by_user[user_index] = entry
             persisted = []
             seen_users = 0
+            seen_replies = 0
             for message in messages:
                 if message["role"] == "user":
                     seen_users += 1
                     if not message.get("content"):
                         continue
-                    persisted.append(
-                        {"role": "user", "content": message["content"]}
-                    )
+                    persisted.append({
+                        "role": "user",
+                        "content": message["content"],
+                        # The old prompts keep the time they were saved;
+                        # the fresh one gets stamped now.
+                        "created_at": (
+                            times_by_user.get(seen_users)
+                            or datetime.now(timezone.utc).isoformat()
+                        ),
+                    })
                     panel_entry = panels_by_user.get(seen_users)
                     if panel_entry is not None:
                         persisted.append(panel_entry)
@@ -1278,9 +1303,24 @@ async def _chat_stream(
                     message["role"] == "assistant"
                     and message.get("content")
                 ):
-                    persisted.append(
-                        {"role": "assistant", "content": message["content"]}
-                    )
+                    seen_replies += 1
+                    persisted.append({
+                        "role": "assistant",
+                        "content": message["content"],
+                        "created_at": (
+                            times_by_reply.get(seen_replies)
+                            or datetime.now(timezone.utc).isoformat()
+                        ),
+                    })
+            # The reply that just finished is the last assistant entry;
+            # its fresh save time rides the complete event so the live
+            # page stamps the bubble with the database value, not a
+            # client clock.
+            reply_created_at = ""
+            for entry in reversed(persisted):
+                if entry["role"] == "assistant":
+                    reply_created_at = entry["created_at"]
+                    break
             sup.table("taut_chats").update({
                 "content": json.dumps(persisted, ensure_ascii=False),
             # role="user": the chat's Browser-tab lane (role="browser")
@@ -1289,7 +1329,7 @@ async def _chat_stream(
             }).eq("chat_id", req.chat_id).eq("email", email).eq(
                 "role", "user"
             ).execute()
-            yield f"data: {json.dumps({'type': 'complete'}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'complete', 'created_at': reply_created_at}, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
         except APIError as exc:
@@ -1416,6 +1456,198 @@ def _chat_owned_by(chat_id: str, email: str) -> bool:
         .execute()
     )
     return bool(result.data)
+
+
+# --- Shared chats: a public read-only view of one chat or agent ---------
+# Sharing works through a row in taut_share_chats: the owner clicks
+# Share, create_share_chat() upserts a record (the chat uuid doubles as
+# the unguessable share token), and /share/{chat_id} then shows the
+# conversation to ANY visitor without a login — read-only: no composer,
+# no editing, nothing that writes. The API surface the share page uses
+# (/api/share/...) checks the share record, never the visitor's session.
+
+SHARE_TABLE = "taut_share_chats"
+
+
+def create_share_chat(chat_id: str, kind: str, email: str, username: str):
+    """Create (or refresh) the public share record for a chat or agent.
+
+    The row is keyed by chat_id + kind, so sharing again just refreshes
+    the username — the link stays stable and keeps working.
+    """
+    payload = {
+        "chat_id": chat_id,
+        "kind": kind,
+        "email": email,
+        "username": username,
+    }
+    sup.table(SHARE_TABLE).upsert(
+        payload, on_conflict="chat_id,kind"
+    ).execute()
+    return payload
+
+
+def _share_record(chat_id: str) -> dict | None:
+    result = (
+        sup.table(SHARE_TABLE)
+        .select("chat_id, kind, email, username")
+        .eq("chat_id", chat_id)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(result, "data", None) or []
+    return rows[0] if rows else None
+
+
+@app.post("/api/share/{chat_id}")
+def share_chat(chat_id: str, request: Request):
+    """Make one of the user's chats or agents publicly shareable.
+
+    Only the owner can flip this on: the chat row (taut_chats) or the
+    agent project (taut_projects) must sit under the signed-in email.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    kind = None
+    chat_result = (
+        sup.table("taut_chats")
+        .select("chat_id")
+        .eq("chat_id", chat_id)
+        .eq("email", email)
+        .eq("role", "user")
+        .limit(1)
+        .execute()
+    )
+    if getattr(chat_result, "data", None):
+        kind = "chat"
+    else:
+        agent_result = (
+            sup.table("taut_projects")
+            .select("id")
+            .eq("id", chat_id)
+            .eq("email", email)
+            .limit(1)
+            .execute()
+        )
+        if getattr(agent_result, "data", None):
+            kind = "agent"
+    if kind is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    username = request.session.get("user") or email
+    try:
+        create_share_chat(chat_id, kind, email, username)
+    except Exception:
+        logger.exception("Could not create the share record")
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Could not create the share link: the "
+                "taut_share_chats table is missing or blocked in "
+                "Supabase. Create it as the README describes, then "
+                "try again."
+            ),
+        )
+    return {"share_url": f"/share/{chat_id}", "kind": kind}
+
+
+@app.get("/api/share/{chat_id}")
+async def get_shared_chat(chat_id: str):
+    """The public share payload: username, title, every request and
+    response (with the saved times and image panels) — and for an
+    agent, the read-only file list of its workspace.
+
+    No login: the share record is the only gate.
+    """
+    share = _share_record(chat_id)
+    if not share:
+        raise HTTPException(status_code=404, detail="This chat is not shared")
+    owner = share["email"]
+    username = share.get("username") or owner
+    if share.get("kind") == "agent":
+        try:
+            state = await agent_manager.get_state(chat_id, owner)
+        except (AgentWorkflowError, WorkspaceStorageError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        messages = [
+            message
+            for message in state.get("messages") or []
+            if isinstance(message, dict)
+            and message.get("role") in {"user", "assistant"}
+        ]
+        return {
+            "kind": "agent",
+            "username": username,
+            "title": state.get("agent_name") or "Agent",
+            "messages": messages,
+            "files": state.get("files") or [],
+        }
+    row = (
+        sup.table("taut_chats")
+        .select("chat_name, content")
+        .eq("chat_id", chat_id)
+        .eq("email", owner)
+        .eq("role", "user")
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(row, "data", None) or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="This chat is not shared")
+    return {
+        "kind": "chat",
+        "username": username,
+        "title": rows[0].get("chat_name") or "Chat",
+        "messages": chat_row_entries(rows[0]),
+    }
+
+
+@app.get("/api/share/{chat_id}/files/{path:path}")
+async def get_shared_agent_file(chat_id: str, path: str):
+    """One file from a shared agent's workspace (read-only, no login)."""
+    share = _share_record(chat_id)
+    if not share or share.get("kind") != "agent":
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        content = await agent_manager.read_saved_file(
+            chat_id, share["email"], path
+        )
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=content,
+        media_type=mimetypes.guess_type(path)[0] or "application/octet-stream",
+    )
+
+
+@app.get("/api/share/{chat_id}/files.zip")
+async def get_shared_agent_zip(chat_id: str):
+    """The whole workspace of a shared agent as one zip (no login)."""
+    share = _share_record(chat_id)
+    if not share or share.get("kind") != "agent":
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        archive, filename = await agent_manager.download_workspace_zip(
+            chat_id, share["email"]
+        )
+    except (AgentWorkflowError, WorkspaceStorageError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(archive)),
+        },
+    )
+
+
+@app.get("/share/{share_id}")
+@app.get("/share")
+async def share_page(share_id: str = ""):
+    """The public share page: no login gate — share.html fetches
+    /api/share/{share_id} and renders the conversation read-only."""
+    return FileResponse(FRONTEND_DIR / "share.html")
 
 
 # --- Chat window side lanes (browser agent + Google apps agent) -----------
