@@ -34,6 +34,7 @@ from agents.context import (
 )
 from agents.browser_service import browser_service
 from agents.planner import AgentPlanner, AgentPlanningError
+from agents.tool_display import summarize_tool_args, summarize_tool_result
 from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
 from agents.storage import WorkspaceStorage, WorkspaceStorageError
@@ -1628,6 +1629,9 @@ class AgentManager:
                     ),
                     "status": "running",
                 }
+                args_summary = summarize_tool_args(tool_name, arguments)
+                if args_summary:
+                    activity["args"] = args_summary
                 await emit_event(activity)
                 try:
                     result = await session.call_tool(
@@ -1671,10 +1675,15 @@ class AgentManager:
                     "version": workspace_version,
                     "repeats": 0,
                 }
-                await emit_event({
+                finished_activity = {
                     **activity,
                     "status": "error" if is_error else "completed",
-                })
+                }
+                if not is_error:
+                    result_summary = summarize_tool_result(tool_name, structured)
+                    if result_summary:
+                        finished_activity["result"] = result_summary
+                await emit_event(finished_activity)
                 return outcome
 
             # Execute the round: runs of consecutive read-only tools (a
@@ -3171,6 +3180,9 @@ class AgentManager:
                     "target": _browser_tool_target(arguments),
                     "status": "running",
                 }
+                args_summary = summarize_tool_args(tool_name, arguments)
+                if args_summary:
+                    activity["args"] = args_summary
                 await emit(activity)
                 result = await execute_chat_browser_tool(tool_name, arguments)
                 messages.append({
@@ -3207,10 +3219,14 @@ class AgentManager:
                             "wrapping up with an answer..."
                         ),
                     })
-                await emit({
+                finished_activity = {
                     **activity,
                     "status": "error" if isinstance(result, dict) and "error" in result else "completed",
-                })
+                }
+                result_summary = summarize_tool_result(tool_name, result)
+                if result_summary:
+                    finished_activity["result"] = result_summary
+                await emit(finished_activity)
 
         # The tool-round cap can exhaust with the last round still calling
         # tools and no final answer: refuse to save an empty reply.
@@ -3438,6 +3454,9 @@ class AgentManager:
                     "target": "",
                     "status": "running",
                 }
+                args_summary = summarize_tool_args(tool_name, arguments)
+                if args_summary:
+                    activity["args"] = args_summary
                 await emit(activity)
                 result = await execute_chat_google_tool(
                     tool_name, arguments, google_client
@@ -3472,10 +3491,14 @@ class AgentManager:
                             "wrapping up with an answer..."
                         ),
                     })
-                await emit({
+                finished_activity = {
                     **activity,
                     "status": "error" if isinstance(result, dict) and "error" in result else "completed",
-                })
+                }
+                result_summary = summarize_tool_result(tool_name, result)
+                if result_summary:
+                    finished_activity["result"] = result_summary
+                await emit(finished_activity)
 
         # The tool-round cap can exhaust with no final answer: refuse to
         # save an empty reply.

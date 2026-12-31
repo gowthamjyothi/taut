@@ -319,18 +319,29 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         for tool in ("create_file", "edit_file", "patch_file"):
             self.assertIn(tool, server_module.CHAT_SYSTEM_PROMPT)
-        # Status and file list arrive while the run is still streaming.
+        # Status, the activity pair (running + completed with the card
+        # payload), and the fresh file list arrive per tool, while the run
+        # is still streaming.
         self.assertEqual(
             [event["type"] for event in events],
-            ["status", "files", "status", "files", "delta", "complete"],
+            [
+                "status", "tool_activity", "tool_activity", "files",
+                "status", "tool_activity", "tool_activity", "files",
+                "delta", "complete",
+            ],
         )
         self.assertEqual(events[0]["text"], "Creating file...")
+        self.assertEqual(events[1]["name"], "create_file")
+        self.assertEqual(events[1]["args"], {"path": "index.html"})
+        self.assertEqual(events[2]["status"], "completed")
+        self.assertEqual(events[2]["result"]["path"], "index.html")
+        self.assertEqual(events[2]["result"]["bytes"], len("<h1>Hi</h1>"))
         self.assertEqual(
-            [file["path"] for file in events[1]["files"]],
+            [file["path"] for file in events[3]["files"]],
             ["index.html"],
         )
         self.assertEqual(
-            [file["path"] for file in events[3]["files"]],
+            [file["path"] for file in events[7]["files"]],
             ["index.html", "css/style.css"],
         )
         # The model's round two saw both tool results in order.
@@ -343,12 +354,21 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
             [json.loads(message["content"])["path"] for message in tool_messages],
             ["index.html", "css/style.css"],
         )
-        # Tool traffic stays out of the persisted history.
+        # Tool traffic stays out of the persisted history; the saved tool
+        # runs (for the reload cards) are whitelisted summaries only.
         saved = json.loads(table.updates[0]["content"])
         self.assertEqual(
             [message["role"] for message in saved],
-            ["user", "assistant"],
+            ["user", "tool", "tool", "assistant"],
         )
+        self.assertEqual(
+            [message["args"]["path"] for message in saved[1:3]],
+            ["index.html", "css/style.css"],
+        )
+        # The file bodies never ride the saved tool runs — only the
+        # whitelisted summaries.
+        self.assertNotIn("<h1>", json.dumps(saved))
+        self.assertNotIn("margin:0", json.dumps(saved))
         self.assertEqual(saved[-1]["content"], "Built a two file site.")
 
     async def test_failed_file_tool_sends_error_but_no_files_event(self):
@@ -367,8 +387,12 @@ class ChatFilesFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [event["type"] for event in events],
-            ["status", "delta", "complete"],
+            ["status", "tool_activity", "tool_activity", "delta", "complete"],
         )
+        # The failed edit still emits its pair, with status error and no
+        # file list afterwards.
+        self.assertEqual(events[2]["status"], "error")
+        self.assertNotIn("result", events[2])
         tool_message = next(
             message
             for message in llm.requests[1]["messages"]

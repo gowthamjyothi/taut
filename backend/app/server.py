@@ -52,6 +52,7 @@ from agents.chat_google_agent import (
     execute_chat_google_tool,
     google_tool_status,
 )
+from agents.tool_display import summarize_tool_args, summarize_tool_result
 from agents.login_context import set_login_context
 from agents.storage import WorkspaceStorageError
 from app import github_app
@@ -197,6 +198,26 @@ def chat_row_entries(row):
             panel = _clean_topic_panel(message.get("panel"))
             if panel is not None:
                 entries.append({"role": "image", "content": "", "panel": panel})
+        elif message.get("role") == "tool" and isinstance(message.get("name"), str):
+            # A tool run saved beside the reply (source stacks, mail and
+            # file cards). Rendered by the app and the public share page;
+            # never fed to the model (chat_messages_from_row filters).
+            entry = {
+                "role": "tool",
+                "name": message["name"],
+                "status": (
+                    message.get("status")
+                    if isinstance(message.get("status"), str)
+                    else "completed"
+                ),
+            }
+            for key in ("args", "result"):
+                if isinstance(message.get(key), dict):
+                    entry[key] = message[key]
+            created_at = message.get("created_at")
+            if isinstance(created_at, str) and created_at:
+                entry["created_at"] = created_at
+            entries.append(entry)
     return entries
 
 
@@ -849,6 +870,20 @@ def chat_tool_status(name: str) -> str:
     if name == "patch_file":
         return "Patching file..."
     return "Using the web..."
+
+
+# Keys that make a good one-line target for a tool chip, in order.
+_CHAT_ACTIVITY_TARGET_KEYS = (
+    "path", "url", "query", "to", "message_id", "title", "commit_message",
+)
+
+
+def _chat_activity_target(name: str, arguments: dict) -> str:
+    for key in _CHAT_ACTIVITY_TARGET_KEYS:
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:160]
+    return ""
 app = FastAPI()
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 # The shared markdown renderer (/js/markdown.js) is loaded by the app and
@@ -1159,6 +1194,9 @@ async def _chat_stream(
 
     async def stream_chat():
         parts = []
+        # Tool runs of this reply, saved beside it (role "tool") so a
+        # reload and the public share page can render the same cards.
+        tool_events: list[dict] = []
         try:
             # Give the chat the agent's web and file capability: the model
             # may call web_search / web_read / create_file / edit_file /
@@ -1214,10 +1252,31 @@ async def _chat_stream(
                 for call in tool_calls:
                     name = call["function"]["name"]
                     yield f"data: {json.dumps({'type': 'status', 'text': chat_tool_status(name)}, ensure_ascii=False)}\n\n"
+                    arguments: dict | None = None
+                    activity = {
+                        "type": "tool_activity",
+                        "activity_id": f"chat:{len(tool_events) + 1}",
+                        "name": name,
+                        "target": "",
+                        "status": "running",
+                    }
                     try:
                         arguments = json.loads(call["function"]["arguments"])
                         if not isinstance(arguments, dict):
                             raise ValueError("Tool arguments must be a JSON object")
+                    except Exception:
+                        arguments = None
+                    if isinstance(arguments, dict):
+                        args_summary = summarize_tool_args(name, arguments)
+                        if args_summary:
+                            activity["args"] = args_summary
+                        activity["target"] = _chat_activity_target(name, arguments)
+                    yield f"data: {json.dumps(activity, ensure_ascii=False)}\n\n"
+                    try:
+                        if arguments is None:
+                            raise ValueError(
+                                "Tool arguments must be a JSON object"
+                            )
                         if name in CHAT_GOOGLE_TOOL_NAMES:
                             result = await execute_chat_google_tool(
                                 name, arguments, google_client
@@ -1233,9 +1292,32 @@ async def _chat_stream(
                         "tool_call_id": call["id"],
                         "content": json.dumps(result, ensure_ascii=False)[:8000],
                     })
-                    if name in CHAT_FILE_TOOL_NAMES and not (
-                        isinstance(result, dict) and "error" in result
-                    ):
+                    failed = isinstance(result, dict) and "error" in result
+                    detail = (
+                        summarize_tool_result(name, result) if not failed else None
+                    )
+                    # The finished activity rides the same event shape as
+                    # the agent window's tool_activity stream, so one set
+                    # of card renderers covers both.
+                    finished = {
+                        **activity,
+                        "status": "error" if failed else "completed",
+                    }
+                    if detail:
+                        finished["result"] = detail
+                    yield f"data: {json.dumps(finished, ensure_ascii=False)}\n\n"
+                    saved_event = {
+                        "role": "tool",
+                        "name": name,
+                        "status": "error" if failed else "completed",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    if "args" in activity:
+                        saved_event["args"] = activity["args"]
+                    if detail:
+                        saved_event["result"] = detail
+                    tool_events.append(saved_event)
+                    if name in CHAT_FILE_TOOL_NAMES and not failed:
                         # Deliver the fresh file list (with the preview
                         # token) so the frontend can offer downloads and
                         # point the Browser tab at new HTML while the chat
@@ -1312,6 +1394,15 @@ async def _chat_stream(
                             or datetime.now(timezone.utc).isoformat()
                         ),
                     })
+            # The tool cards of this reply slot in right after the
+            # prompt they belong to, so a reload (and the share page)
+            # shows sources, mails and files in the same order.
+            if tool_events:
+                insert_at = 0
+                for index, entry in enumerate(persisted):
+                    if entry.get("role") == "user":
+                        insert_at = index + 1
+                persisted[insert_at:insert_at] = tool_events
             # The reply that just finished is the last assistant entry;
             # its fresh save time rides the complete event so the live
             # page stamps the bubble with the database value, not a
@@ -1599,14 +1690,33 @@ async def get_shared_chat(chat_id: str):
         "username": username,
         "title": rows[0].get("chat_name") or "Chat",
         "messages": chat_row_entries(rows[0]),
+        # The files the chat built, so the share page can offer the same
+        # read-only downloads the app's Files tab has.
+        "files": chat_file_list(chat_id),
     }
 
 
 @app.get("/api/share/{chat_id}/files/{path:path}")
 async def get_shared_agent_file(chat_id: str, path: str):
-    """One file from a shared agent's workspace (read-only, no login)."""
+    """One file from a shared agent's workspace, or one the shared chat
+    built (read-only, no login)."""
     share = _share_record(chat_id)
-    if not share or share.get("kind") != "agent":
+    if not share:
+        raise HTTPException(status_code=404, detail="Not found")
+    if share.get("kind") == "chat":
+        try:
+            normalized = _chat_file_path(path)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        content = (_CHAT_FILES.get(chat_id) or {}).get(normalized)
+        if content is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return Response(
+            content=content,
+            media_type=mimetypes.guess_type(normalized)[0]
+            or "application/octet-stream",
+        )
+    if share.get("kind") != "agent":
         raise HTTPException(status_code=404, detail="Not found")
     try:
         content = await agent_manager.read_saved_file(
@@ -1622,9 +1732,27 @@ async def get_shared_agent_file(chat_id: str, path: str):
 
 @app.get("/api/share/{chat_id}/files.zip")
 async def get_shared_agent_zip(chat_id: str):
-    """The whole workspace of a shared agent as one zip (no login)."""
+    """The whole workspace of a shared agent, or all files a shared chat
+    built, as one zip (no login)."""
     share = _share_record(chat_id)
-    if not share or share.get("kind") != "agent":
+    if not share:
+        raise HTTPException(status_code=404, detail="Not found")
+    if share.get("kind") == "chat":
+        files = _CHAT_FILES.get(chat_id) or {}
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for file_path, content in files.items():
+                archive.writestr(file_path, content)
+        return Response(
+            content=buffer.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="taut-chat-{chat_id[:8]}.zip"'
+                ),
+            },
+        )
+    if share.get("kind") != "agent":
         raise HTTPException(status_code=404, detail="Not found")
     try:
         archive, filename = await agent_manager.download_workspace_zip(

@@ -248,23 +248,38 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.requests), 2)
         self.assertEqual(llm.requests[0]["tools"], server_module.CHAT_TOOLS)
         search.assert_awaited_once_with("latest news", max_results=5)
-        # SSE: status before the tool runs, then the answer, then complete.
+        # SSE: status, then the tool activity pair (running, then the
+        # completed one carrying the card payload), then the answer and
+        # complete.
         types = [event["type"] for event in events]
         self.assertEqual(
             types,
-            ["status", "delta", "complete"],
+            ["status", "tool_activity", "tool_activity", "delta", "complete"],
         )
         self.assertEqual(events[0]["text"], "Searching the web...")
-        self.assertEqual(events[1]["text"], "Here is what I found.")
-        # Saved history keeps only user/assistant messages.
+        self.assertEqual(events[3]["text"], "Here is what I found.")
+        # The running activity carries the card-safe args; the completed
+        # one carries the parsed sources.
+        self.assertEqual(events[1]["status"], "running")
+        self.assertEqual(events[1]["name"], "web_search")
+        self.assertEqual(events[1]["args"], {"query": "latest news"})
+        self.assertEqual(events[2]["status"], "completed")
+        self.assertEqual(events[2]["name"], "web_search")
+        self.assertEqual(
+            events[2]["result"]["sources"],
+            [{"title": "News", "url": "https://x", "snippet": "s"}],
+        )
+        # Saved history keeps the user/assistant messages plus the tool
+        # run saved beside the reply (never any raw tool traffic).
         self.assertEqual(len(table.updates), 1)
         saved = json.loads(table.updates[0]["content"])
         self.assertEqual(
             [message["role"] for message in saved],
-            ["user", "assistant", "user", "assistant"],
+            ["user", "assistant", "user", "tool", "assistant"],
         )
         self.assertEqual(saved[-1]["content"], "Here is what I found.")
-        self.assertNotIn("tool", json.dumps(saved))
+        self.assertEqual(saved[-2]["name"], "web_search")
+        self.assertNotIn("results", json.dumps(saved))
 
     async def test_plain_answer_never_touches_the_web(self):
         llm = FakeChatLLM([FakeStream([_content_chunk("Just answering.")])])
@@ -298,7 +313,15 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
 
         search.assert_awaited_once()
         types = [event["type"] for event in events]
-        self.assertEqual(types, ["status", "delta", "complete"])
+        self.assertEqual(
+            types,
+            ["status", "tool_activity", "tool_activity", "delta", "complete"],
+        )
+        # The failed run still emits its activity pair — completed with
+        # status error and no card payload.
+        self.assertEqual(events[1]["status"], "running")
+        self.assertEqual(events[2]["status"], "error")
+        self.assertNotIn("result", events[2])
         saved = json.loads(table.updates[0]["content"])
         self.assertEqual(
             saved[-1]["content"], "Search failed, but here is my answer."
@@ -324,9 +347,13 @@ class ChatWebFlowTests(unittest.IsolatedAsyncioTestCase):
             server_module.CHAT_WEB_TOOL_ROUNDS + 1,
         )
         self.assertEqual(events[-1]["type"], "complete")
-        # Only the user prompt is worth saving when nothing was answered.
+        # Only the prompt and its tool runs are worth saving when nothing
+        # was answered.
         saved = json.loads(table.updates[0]["content"])
-        self.assertEqual([message["role"] for message in saved], ["user"])
+        self.assertEqual(
+            [message["role"] for message in saved],
+            ["user"] + ["tool"] * (server_module.CHAT_WEB_TOOL_ROUNDS + 1),
+        )
 
 
 if __name__ == "__main__":

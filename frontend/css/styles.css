@@ -398,12 +398,14 @@ main {
     background: #343434;
 }
 
+/* Assistant replies flow directly on the background — no bubble, no
+   border, full width: the text, code blocks and tables stand on the
+   dark surface itself. */
 .assistant-message {
     align-self: flex-end;
-    /* Cool slate gray (replacing the old green): the assistant bubble,
-       code blocks, tables, and completed chips all share this pair. */
-    background: #24272c;
-    border: 1px solid #33373f;
+    background: transparent;
+    border: none;
+    max-width: 100%;
 }
 
 /* Follow-up recommendation pills: two clickable next-message
@@ -2693,6 +2695,25 @@ main {
     margin-left: 0;
 }
 
+/* Share as plain text in the top tab bar (right side): no box, just
+   the word — like another tab, only pushed to the far right. */
+.window-bar .share-link {
+    margin-left: auto;
+    align-self: center;
+    background: transparent;
+    border: none;
+    color: #8a8a8a;
+    font: 400 13px Arial, Helvetica, sans-serif;
+    padding: 4px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.window-bar .share-link:hover {
+    color: #fff;
+    text-decoration: underline;
+}
+
 /* The share dialog: the public link, ready to copy or open. */
 .share-dialog {
     position: fixed;
@@ -2782,4 +2803,394 @@ main {
     .response-meta {
         max-width: 94%;
     }
+}
+
+/* --- Tool cards: a rendering per tool ---------------------------------
+   Tool activity streams in as cards under the prompt, each tool with its
+   own shape: a stacked-sources card for web searches, a mail card that
+   animates Sending… into a tick Sent, a file card wired to the download
+   endpoint, and compact cards for opened pages and Google objects. */
+.tool-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-self: flex-end;
+    max-width: 94%;
+    margin: 2px 0;
+}
+
+.tool-card {
+    position: relative;
+    background: #24272c;
+    border: 1px solid #33373f;
+    border-radius: 12px;
+    padding: 10px 12px;
+    animation: card-in 0.28s ease both;
+}
+
+@keyframes card-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: none; }
+}
+
+/* Sources: the stacked cards a web search returns. */
+.sources-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #9aa7b4;
+}
+
+.sources-head svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.sources-query {
+    color: #dfe7f0;
+    font-style: italic;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sources-stack {
+    position: relative;
+    margin-top: 10px;
+    padding-top: 9px;
+}
+
+/* The deck edges peeking behind the top card. */
+.sources-stack.has-stack::before,
+.sources-stack.has-stack::after {
+    content: "";
+    position: absolute;
+    border-radius: 9px;
+    background: #1d2026;
+    border: 1px solid #2a2f38;
+}
+
+.sources-stack.has-stack::before {
+    top: 0;
+    left: 11px;
+    right: 11px;
+    height: 6px;
+}
+
+.sources-stack.has-stack::after {
+    top: 4px;
+    left: 6px;
+    right: 6px;
+    height: 8px;
+}
+
+.source-card {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #1b1e23;
+    border: 1px solid #31363f;
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-decoration: none;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.source-card:hover {
+    border-color: #4a5568;
+    transform: translateY(-1px);
+}
+
+.source-favicon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    background: #262a31;
+}
+
+.source-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.source-title {
+    color: #e8eef5;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.source-domain {
+    color: #7f8ea0;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.source-snippet {
+    color: #9aa7b4;
+    font-size: 11px;
+    line-height: 1.45;
+    margin-top: 6px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.sources-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.source-count {
+    color: #8d99a8;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.source-flip {
+    background: transparent;
+    border: 1px solid #33373f;
+    border-radius: 6px;
+    color: #aab6c4;
+    font-size: 13px;
+    line-height: 1;
+    padding: 3px 9px;
+    cursor: pointer;
+}
+
+.source-flip:hover:not(:disabled) {
+    color: #fff;
+    border-color: #555;
+}
+
+.source-flip:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.sources-loading {
+    color: #8d99a8;
+    font-size: 12px;
+    padding: 12px 2px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sources-loading::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 2px solid #4a5261;
+    border-top-color: #dfe7f0;
+    animation: tool-pulse 1s ease-in-out infinite;
+}
+
+/* Mail: the draft preview that animates into a sent tick. */
+.mail-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #9aa7b4;
+}
+
+.mail-head svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.mail-status {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #d9c58a;
+}
+
+.mail-card.sent .mail-status {
+    color: #6fd08c;
+}
+
+.mail-status .spinner {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 2px solid #4a5261;
+    border-top-color: #d9c58a;
+    animation: mail-spin 0.8s linear infinite;
+}
+
+@keyframes mail-spin {
+    to { transform: rotate(360deg); }
+}
+
+.mail-tick {
+    width: 13px;
+    height: 13px;
+}
+
+.mail-tick path {
+    stroke-dasharray: 26;
+    stroke-dashoffset: 26;
+    animation: tick-draw 0.45s ease 0.1s forwards;
+}
+
+@keyframes tick-draw {
+    to { stroke-dashoffset: 0; }
+}
+
+.mail-to,
+.mail-subject {
+    font-size: 12px;
+    color: #c2cdda;
+    margin-top: 7px;
+}
+
+.mail-to b,
+.mail-subject b {
+    color: #e8eef5;
+}
+
+.mail-body {
+    margin-top: 7px;
+    font-size: 12px;
+    color: #aab6c4;
+    line-height: 1.5;
+    background: #1b1e23;
+    border: 1px solid #2c313a;
+    border-radius: 8px;
+    padding: 8px 10px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 120px;
+    overflow: hidden;
+}
+
+/* Files: the card that wires the download endpoint into the chat. */
+.file-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.file-icon {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: #1b1e23;
+    border: 1px solid #2c313a;
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #8ab4ff;
+}
+
+.file-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
+.file-name {
+    color: #e8eef5;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-sub {
+    color: #7f8ea0;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-download {
+    flex: none;
+    color: #4da6ff;
+    font-size: 11px;
+    font-weight: 700;
+    text-decoration: none;
+    border: 1px solid #2c4a6b;
+    border-radius: 6px;
+    padding: 3px 10px;
+}
+
+.file-download:hover {
+    border-color: #4da6ff;
+    text-decoration: underline;
+}
+
+/* Opened pages and Google objects: compact one-line cards. */
+.line-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #c2cdda;
+}
+
+.line-card svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.line-card .line-link {
+    color: #4da6ff;
+    text-decoration: none;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.line-card .line-link:hover {
+    text-decoration: underline;
+}
+
+.line-card .line-sub {
+    color: #8d99a8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Inside the agent Thinking disclosure the same cards render in a
+   compact form. */
+.agent-thinking-body .tool-card {
+    padding: 8px 10px;
+    border-radius: 10px;
+}
+
+.agent-thinking-body .mail-body {
+    max-height: 90px;
 }
