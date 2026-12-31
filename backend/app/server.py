@@ -4305,6 +4305,24 @@ def get_username(request: Request):
         # the frontend can tell whether the Google tools are reachable.
         "provider": request.session.get("provider"),
     }
+
+
+@app.get("/api/voice/config")
+def voice_config(request: Request):
+    """The mobile app's Sarvam speech-to-text key, from the server env.
+
+    Setting SARVAM_API_KEY on the service gives every signed-in phone
+    a working voice pipeline (wake word + commands) with zero per-device
+    setup; the app fetches this once at boot. A key typed in the app's
+    Settings still overrides the server's. Note the key is readable by
+    every authenticated user of this deployment — on a private
+    deployment that is exactly what you want, on a public one prefer
+    the per-device Settings key.
+    """
+    email = request.session.get("email")
+    if not email:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return {"sarvam_key": (os.getenv("SARVAM_API_KEY") or "").strip()}
 async def _create_chat_name_flow(chat_id, email, user_prompt, client):
     chat_result = (
         sup.table("taut_chats")

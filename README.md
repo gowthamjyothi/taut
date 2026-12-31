@@ -586,3 +586,23 @@ presents itself as the phone's Chrome (the WebView's `; wv`
 user-agent marker is stripped at startup), because accounts.google.com
 rejects OAuth requests from embedded user agents with its generic
 "400 … malformed" page.
+
+### The hands-free voice loop
+
+Voice runs as one chain: the wake listener records ~3 s chunks and
+transcribes them with Sarvam `saaras:v4` (chunks with no voice activity
+are skipped before they can cost a call); when “Taut” (or a homophone —
+tot, tout, taught, thought, टॉट — the `keyterms` list biases the
+recognizer toward the literal word) appears in the transcript, the rest
+of the same utterance (“Taut, open my chats”) is the command — no
+second recording — and it is sent to the chat or agent automatically:
+the LLM answers without a tap, and the reply is read aloud with the
+device's built-in speech engine (`speechSynthesis`, free, works in the
+Android WebView; toggle **Speak replies** in Settings). Speaking again
+cancels the spoken reply. `GET /api/voice/config` serves the Sarvam key
+from the `SARVAM_API_KEY` environment variable to signed-in sessions,
+so a phone needs no setup; a key typed in Settings → Voice overrides
+it. Android's WebView has no on-device SpeechRecognition, so the wake
+engine there is always the Sarvam cloud loop — which is also the
+default everywhere (“Sarvam cloud” in Settings; “Auto” switches to the
+free browser engine first where available).

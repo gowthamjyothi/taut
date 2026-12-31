@@ -594,14 +594,19 @@ a { color: var(--accent); text-decoration: none; }
           <div class="field">
             <label for="setWakeEngine">Wake word engine (“say Taut”)</label>
             <select id="setWakeEngine">
-              <option value="auto">Auto — on-device, cloud fallback</option>
-              <option value="cloud">Cloud — always Sarvam (uses credits)</option>
+              <option value="cloud">Sarvam cloud — your API listens for “Taut” (default)</option>
+              <option value="auto">Auto — free on-device engine first, Sarvam fallback</option>
             </select>
           </div>
           <div class="setting-row">
-            <div><div class="sr-label">Auto-send after transcription</div><div class="sr-sub">Send the spoken command immediately</div></div>
+            <div><div class="sr-label">Auto-send after transcription</div><div class="sr-sub">The LLM answers the spoken command immediately</div></div>
             <button class="switch" id="setAutosend" role="switch" aria-label="Auto-send"></button>
           </div>
+          <div class="setting-row">
+            <div><div class="sr-label">Speak replies</div><div class="sr-sub">The phone reads the LLM’s answer aloud</div></div>
+            <button class="switch" id="setSpeak" role="switch" aria-label="Speak replies"></button>
+          </div>
+          <p class="hint" id="voiceKeyStatus" style="margin-top:8px"></p>
           <div style="display:flex;gap:8px;margin-top:12px">
             <button class="btn primary" id="saveVoiceBtn">Save voice settings</button>
             <button class="btn" id="testMicBtn">Test mic</button>
@@ -829,6 +834,7 @@ const S = {
   agentPlugins: [],
   agentSeen: 0,
   mcp: [],
+  serverSarvamKey: "",
   pendingShare: null,
 };
 const EFFORTS = ["low", "medium", "high", "max"];
@@ -839,10 +845,11 @@ const EFFORTS = ["low", "medium", "high", "max"];
 // stays in the phone's local storage and is only sent to Sarvam).
 const DEFAULT_SARVAM_KEY = "";
 const settings = {
-  sarvamKey: DEFAULT_SARVAM_KEY,
+  sarvamKey: "",
   sttMode: "transcribe",
-  autoSend: false,
-  wakeEngine: "auto",
+  autoSend: true,
+  speakReplies: true,
+  wakeEngine: "cloud",
 };
 function loadSettings() {
   try {
@@ -1065,6 +1072,35 @@ async function copyText(text) {
   } catch (e) {
     toast("Could not copy", true);
   }
+}
+
+/* --- Spoken replies ------------------------------------------------
+   The LLM's finished answer is read aloud with the device's built-in
+   speech engine (free, offline, works in the Android WebView): the
+   voice loop becomes fully hands-free — "Taut" → command → spoken
+   answer. Markdown is flattened first; speaking is best-effort and
+   never blocks the UI. */
+function stripForSpeech(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " (code block) ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[#*_>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function speakReply(text) {
+  if (!settings.speakReplies) return;
+  if (!("speechSynthesis" in window)) return;
+  const spoken = stripForSpeech(text).slice(0, 800);
+  if (!spoken) return;
+  try {
+    const utter = new SpeechSynthesisUtterance(spoken);
+    utter.lang = navigator.language || "en-US";
+    utter.rate = 1;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  } catch (e) { /* speaking is a bonus, never fatal */ }
 }
 
 /* ---------------- tool cards (chat + agent) ---------------- */
@@ -1294,6 +1330,7 @@ async function sendChat() {
   scrollChatBottom();
 
   if (streamed) {
+    speakReply(streamed);
     loadRecommendations(text, streamed, box, "chat");
   }
 }
@@ -1708,6 +1745,7 @@ function handleAgentEvent(ev, agent_id) {
         const lastReply = [...S.agentConv].reverse().find(m => m.role === "assistant" && m.content);
         if (lastReply) {
           const anchor = box.lastElementChild;
+          speakReply(String(lastReply.content));
           loadRecommendations(S.lastAgentPrompt || "", String(lastReply.content), anchor, "agent");
         }
       });
@@ -1976,11 +2014,27 @@ function containsWake(text) {
   return false;
 }
 
+/* People say the wake word and the command in one breath ("Taut, open
+   my chats"): when the transcript that triggered the wake already
+   carries the command, use it instead of waiting for a new recording
+   (which would hear nothing — the command was just spoken). */
+const WAKE_RE = /\b(?:taut|tot|tout|taught|thought|thot|tote|tate|taat|tought)\b|टॉट|टौट|तौत|तोत/i;
+function extractWakeCommand(text) {
+  const raw = String(text || "");
+  const m = raw.match(WAKE_RE);
+  if (!m) return { wake: containsWake(raw), command: "" };
+  const rest = raw.slice(m.index + m[0].length)
+    .replace(/^[\s,.!?—-]+/, "")
+    .trim();
+  return { wake: true, command: rest };
+}
+
 /* ---- WAV recorder: getUserMedia → ScriptProcessor → 16 kHz mono WAV ---- */
 class WavRecorder {
   constructor() {
     this.frames = [];
     this.level = 0;
+    this.peak = 0;
     this.onlevel = null;
     this.ctx = null;
     this.stream = null;
@@ -1995,12 +2049,14 @@ class WavRecorder {
     this.node = this.ctx.createScriptProcessor(4096, 1, 1);
     this.frames = [];
     this.level = 0;
+    this.peak = 0;
     this.node.onaudioprocess = e => {
       const data = e.inputBuffer.getChannelData(0);
       this.frames.push(new Float32Array(data));
       let sum = 0;
       for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
       this.level = Math.sqrt(sum / data.length);
+      if (this.level > this.peak) this.peak = this.level;
       if (this.onlevel) this.onlevel(this.level);
     };
     // Route through a zero-gain node so the processor runs without echo.
@@ -2073,16 +2129,19 @@ class WavRecorder {
 
 /* ---- Sarvam REST: POST /speech-to-text (saaras:v4) ---- */
 async function sarvamTranscribe(blob, mode) {
-  if (!settings.sarvamKey) throw new Error("Add your Sarvam API key in Settings");
+  const sarvamKey = settings.sarvamKey || S.serverSarvamKey;
+  if (!sarvamKey) {
+    throw new Error("No Sarvam key — paste one in Settings → Voice, or set SARVAM_API_KEY on the server");
+  }
   const fd = new FormData();
   fd.append("file", blob, "command.wav");
   fd.append("model", "saaras:v4");
   fd.append("mode", mode || settings.sttMode || "transcribe");
   fd.append("language_code", "unknown");
-  fd.append("keyterms", JSON.stringify(["Taut", "taut"]));
+  fd.append("keyterms", JSON.stringify(["Taut", "taut", "Thought", "taught", "tot"]));
   const res = await fetch("https://api.sarvam.ai/speech-to-text", {
     method: "POST",
-    headers: { "api-subscription-key": settings.sarvamKey },
+    headers: { "api-subscription-key": sarvamKey },
     body: fd,
   });
   if (!res.ok) {
@@ -2104,6 +2163,7 @@ const V = {
   armed: false,          // wake listening on
   capturing: false,      // command capture in progress
   engine: null,          // "recognition" | "chunks"
+  looping: false,        // a cloud chunk loop is alive
   rec: null,             // SpeechRecognition instance
   recFails: 0,
   wakeLock: null,
@@ -2211,45 +2271,81 @@ function startRecognitionWake() {
 }
 
 async function startChunkWake() {
-  if (!V.armed || V.capturing || V.engine === "chunks") return;
+  if (!V.armed || V.capturing || V.looping) return;
   V.engine = "chunks";
-  hudSet("armed", "Listening for “Taut”… (cloud)");
-  while (V.armed && V.engine === "chunks" && !V.capturing) {
-    const rec = new WavRecorder();
-    try {
-      await rec.start();
-      const begin = performance.now();
-      while (performance.now() - begin < 2200 && V.armed && !V.capturing) {
-        await sleep(150);
+  V.looping = true;
+  let micFails = 0;
+  try {
+    hudSet("armed", "Listening for “Taut”…");
+    while (V.armed && V.engine === "chunks" && !V.capturing) {
+      const rec = new WavRecorder();
+      try {
+        await rec.start();
+        micFails = 0;
+        const begin = performance.now();
+        while (performance.now() - begin < 3200 && V.armed && !V.capturing) {
+          await sleep(150);
+        }
+        const blob = await Promise.resolve(rec.stop());
+        if (!V.armed || V.capturing) break;
+        // Silence costs nothing: a chunk with no voice activity is
+        // skipped before it can spend a Sarvam call (credits + rate
+        // limits are the wake loop's scarcest resource).
+        if (blob.size < 2000 || (rec.peak || 0) < 0.006) continue;
+        const text = await sarvamTranscribe(blob, "transcribe");
+        if (containsWake(text)) { wakeTriggered(text); return; }
+      } catch (e) {
+        try { rec.stop(); } catch (err) {}
+        const message = String(e.message || "");
+        if (message.indexOf("Sarvam key") >= 0 || message.includes("API key")) {
+          disarmWake();
+          hudSet("error", e.message);
+          toast(e.message, true);
+          return;
+        }
+        // A mic that never opens (permission denied, no hardware)
+        // must not leave the chip armed with nothing listening.
+        if (message.includes("permission") || message.includes("denied") ||
+            message.includes("getUserMedia") || message.includes("NotAllowedError")) {
+          micFails += 1;
+          if (micFails >= 3) {
+            disarmWake();
+            hudSet("error", "Microphone unavailable — check the app's mic permission");
+            toast("Microphone unavailable — allow mic access for the wake word", true);
+            return;
+          }
+        }
+        // Rate limits (429) and network blips back off longer instead
+        // of hammering the API.
+        hudSet("error", "Wake: " + (e.message || "mic problem"));
+        await sleep(4000);
+        if (V.armed && !V.capturing) hudSet("armed", "Listening for “Taut”…");
       }
-      const blob = await Promise.resolve(rec.stop());
-      if (!V.armed || V.capturing) break;
-      if (blob.size < 2000) continue;
-      const text = await sarvamTranscribe(blob, "transcribe");
-      if (containsWake(text)) { wakeTriggered(text); return; }
-    } catch (e) {
-      try { rec.stop(); } catch (err) {}
-      if (String(e.message || "").includes("API key")) {
-        disarmWake();
-        hudSet("error", e.message);
-        toast(e.message, true);
-        return;
-      }
-      hudSet("error", "Wake: " + (e.message || "mic problem"));
-      await sleep(1600);
-      if (V.armed && !V.capturing) hudSet("armed", "Listening for “Taut”… (cloud)");
     }
+  } finally {
+    V.looping = false;
   }
 }
 
 function wakeTriggered(heard) {
   if (V.capturing) return;
-  buzz([70, 50, 70]);
-  chime(true);
   console.log("[taut] wake word detected:", heard);
   if (V.engine === "recognition" && V.rec) {
     try { V.rec.onend = null; V.rec.stop(); } catch (e) {}
   }
+  const parsed = extractWakeCommand(heard);
+  if (parsed.command) {
+    // The command rode in with the wake word — hand it straight to
+    // the LLM (no second recording), then keep listening for "Taut".
+    buzz([70, 50, 70]);
+    chime(true);
+    hudSet("transcribing", "Heard you…");
+    deliverTranscript(parsed.command, { forceSend: true });
+    setTimeout(() => { hudSet(null); resumeWakeAfterCapture(); }, 600);
+    return;
+  }
+  buzz([70, 50, 70]);
+  chime(true);
   captureCommand({ viaWake: true });
 }
 
@@ -2259,6 +2355,8 @@ async function captureCommand(opts) {
   if (V.capturing) return;
   V.capturing = true;
   V.cancelFlag = false;
+  // The user interrupts a spoken reply by talking: stop it.
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
   const micButtons = [$("chatMic"), $("agentMic")];
   micButtons.forEach(b => b && b.classList.add("rec"));
   hudSet("capture", opts.viaWake ? "Listening — speak your command" : "Listening…");
@@ -2346,14 +2444,22 @@ function resumeWakeAfterCapture() {
       }
     }, 500);
   } else if (V.engine === "chunks") {
-    startChunkWake();
+    // The chunk loop that caught the wake word has exited (it returns
+    // after triggering) — start a fresh one unless another is already
+    // running.
+    if (!V.looping) startChunkWake();
   } else {
     armWake();
   }
 }
 
 /* ---- deliver the transcript into the right composer ---- */
-function deliverTranscript(text) {
+function deliverTranscript(text, opts) {
+  opts = opts || {};
+  // A wake-word command is hands-free by definition: the LLM takes
+  // over and answers without a tap, whatever the auto-send setting
+  // says (the manual 🎙 button still honors it).
+  const forceSend = Boolean(opts.forceSend);
   const clean = text.replace(/^\s*(taut|tot|tout|taught|thought|thot|tote)[,.!?\s]+/i, "").trim() || text.trim();
   let mode = S.route.name === "agent" ? "agent" : "chat";
   if (mode === "agent" && !S.agentId) mode = "chat";
@@ -2364,7 +2470,7 @@ function deliverTranscript(text) {
         $("chatInput").value = clean;
         autoGrow($("chatInput"));
         toast("Heard: “" + clean + "”");
-        if (settings.autoSend) sendChat();
+        if ((forceSend || settings.autoSend) && !S.chatStreaming) sendChat();
       }).catch(e => toast(e.message, true));
       return;
     }
@@ -2372,13 +2478,13 @@ function deliverTranscript(text) {
     input.value = input.value ? input.value + " " + clean : clean;
     autoGrow(input);
     toast("Heard: “" + clean + "”");
-    if (settings.autoSend && !S.chatStreaming) sendChat();
+    if ((forceSend || settings.autoSend) && !S.chatStreaming) sendChat();
   } else {
     const input = $("agentInput");
     input.value = input.value ? input.value + " " + clean : clean;
     autoGrow(input);
     toast("Heard: “" + clean + "”");
-    if (settings.autoSend && !S.agentRunning) runAgent();
+    if ((forceSend || settings.autoSend) && !S.agentRunning) runAgent();
   }
   buzz(40);
 }
@@ -2404,6 +2510,15 @@ function renderSettingsView() {
   $("setMode").value = settings.sttMode;
   $("setWakeEngine").value = settings.wakeEngine;
   $("setAutosend").classList.toggle("on", Boolean(settings.autoSend));
+  $("setSpeak").classList.toggle("on", Boolean(settings.speakReplies));
+  const status = $("voiceKeyStatus");
+  if (status) {
+    status.textContent = settings.sarvamKey
+      ? "Using the key stored on this phone."
+      : (S.serverSarvamKey
+          ? "Using the server's key (SARVAM_API_KEY) — nothing to type here."
+          : "No key yet — paste one above or set SARVAM_API_KEY on the server; voice needs it.");
+  }
 }
 function saveVoiceSettings() {
   settings.sarvamKey = $("setKey").value.trim() || DEFAULT_SARVAM_KEY;
@@ -2521,6 +2636,14 @@ function bind() {
     $("setAutosend").classList.toggle("on", settings.autoSend);
     saveSettings();
   });
+  $("setSpeak").addEventListener("click", () => {
+    settings.speakReplies = !settings.speakReplies;
+    $("setSpeak").classList.toggle("on", settings.speakReplies);
+    if (!settings.speakReplies) {
+      try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
+    }
+    saveSettings();
+  });
   $("saveVoiceBtn").addEventListener("click", saveVoiceSettings);
   $("testMicBtn").addEventListener("click", () => captureCommand({ viaWake: false }));
   $("logoutBtn").addEventListener("click", async () => {
@@ -2576,6 +2699,15 @@ async function boot() {
   $("app").hidden = false;
   $("accountChip").textContent = (me.user || me.email || "").split("@")[0];
   renderSettingsView();
+  // The server can carry the Sarvam key (SARVAM_API_KEY env var), so a
+  // fresh phone needs no setup for voice: /api/voice/config hands it
+  // to signed-in sessions. A key typed in Settings still wins.
+  fetch("/api/voice/config").then(r => (r.ok ? r.json() : null)).then(d => {
+    if (d && d.sarvam_key) {
+      S.serverSarvamKey = d.sarvam_key;
+      renderSettingsView();
+    }
+  }).catch(() => {});
   if (!location.hash) location.hash = "#/chats";
   applyRoute();
 }
