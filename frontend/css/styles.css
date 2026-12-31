@@ -482,20 +482,44 @@ main {
     max-width: 220px;
 }
 
-/* The attach button rides beside Send: a quiet icon-only button (the
-   shared white composer button look otherwise applies), showing just a
-   thin paperclip glyph instead of an emoji. */
+/* The two quiet icon buttons beside the textarea: attach (a stack of
+   files with the paperclip) and MCP (a stack of servers). No white
+   fill — they ride the composer's dark surface as ghost buttons with
+   subtle rims that light up on hover. */
 .chat-composer .chat-attach-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 6px;
+    min-width: 45px;
     padding: 0 14px;
+    background: transparent;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 6px;
+    box-shadow: none;
+    font-weight: normal;
+}
+
+.chat-composer .chat-attach-button:hover {
+    background: #252528;
+    border-color: #666;
+    box-shadow: none;
 }
 
 .chat-composer .chat-attach-button svg {
     width: 18px;
     height: 18px;
     display: block;
+    flex: 0 0 auto;
+}
+
+/* Text label beside each icon: small, quiet, and the first thing to
+   drop off on a narrow screen (the icon stays). */
+.chat-composer .chat-attach-label {
+    font-size: 12px;
+    font-weight: normal;
+    white-space: nowrap;
 }
 
 /* MCP link beside BYOK in the composer header: opens the MCP servers
@@ -2229,6 +2253,16 @@ main {
     body {
         height: 100vh;
         height: 100dvh;
+    }
+
+    /* On phones the two icon buttons keep their glyphs but drop the
+       text labels, so the composer stays compact. */
+    .chat-composer .chat-attach-label {
+        display: none;
+    }
+
+    .chat-composer .chat-attach-button {
+        padding: 0 10px;
     }
 
     header {
