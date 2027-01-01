@@ -3776,8 +3776,7 @@ main {
     vertical-align: 1px;
 }
 
-/* Generic MCP tool cards (mcp__server__tool): readable args, result,
-   and the strip of generated images. */
+/* Generic MCP tool cards (mcp__server__tool): readable args and result. */
 .mcp-tool-card {
     border: 1px solid #3d3d3d;
     border-radius: 10px;
@@ -3817,18 +3816,117 @@ main {
     color: #c9c9d2;
 }
 
-.mcp-tool-card .tool-images {
-    display: flex;
-    gap: 8px;
-    overflow-x: auto;
-    margin-top: 8px;
-    padding-bottom: 4px;
+/* A tool run that generated pictures: the picture IS the card —
+   rendered large in the chat, with the file it was saved as. */
+.generated-image-card {
+    border: 1px solid #3d3d3d;
+    border-radius: 12px;
+    background: #242424;
+    padding: 10px 12px;
+    font-size: 13px;
 }
 
-.mcp-tool-card .tool-images img {
-    height: 110px;
-    border-radius: 8px;
+.generated-image-card .tool-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.generated-image-card .tool-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #4da6ff;
+    flex: none;
+}
+
+.generated-image-card .tool-name {
+    font-weight: 600;
+    color: #eee;
+}
+
+.generated-image-badge {
+    margin-left: auto;
+    font-size: 10.5px;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: #9a9a9a;
+    border: 1px solid #3d3d3d;
+    border-radius: 999px;
+    padding: 2px 9px;
+    white-space: nowrap;
+}
+
+.generated-images {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.generated-images figure {
+    margin: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #161616;
+    border: 1px solid #3d3d3d;
+}
+
+.generated-images img {
+    display: block;
+    width: 100%;
+    max-height: 380px;
+    object-fit: contain;
+    cursor: zoom-in;
+    background: #161616;
+}
+
+.generated-image-saved {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    color: #9a9a9a;
+    font-size: 12px;
+}
+
+.generated-image-saved a {
+    color: #4da6ff;
+    text-decoration: none;
+    word-break: break-all;
+}
+
+.generated-image-saved a:hover,
+.generated-image-saved a:focus {
+    text-decoration: underline;
+}
+
+/* Pictures inside markdown replies ("![a cat](https://…)"). */
+.md-image,
+.markdown-body img {
+    display: block;
+    max-width: 100%;
+    max-height: 420px;
+    border-radius: 10px;
+    border: 1px solid #3d3d3d;
+    margin: 8px 0;
+    cursor: zoom-in;
+}
+
+/* The Files tab lists generated pictures with a small preview. */
+.chat-files-list a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.chat-file-thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: cover;
+    border-radius: 6px;
     border: 1px solid #3d3d3d;
     flex: none;
-    cursor: zoom-in;
+    background: #161616;
 }

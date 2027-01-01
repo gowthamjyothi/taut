@@ -26,6 +26,8 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi import FastAPI, HTTPException, Request, File, UploadFile
 import asyncio
+import base64
+import hashlib
 import io
 import json
 import logging
@@ -56,6 +58,7 @@ from agents.chat_google_agent import (
 from agents import ask_user as ask_user_registry
 from agents import mcp_client
 from agents.tool_display import (
+    MAX_TOOL_IMAGES,
     extract_tool_images,
     result_for_model,
     summarize_tool_args,
@@ -225,9 +228,10 @@ def chat_row_entries(row):
             if panel is not None:
                 entries.append({"role": "image", "content": "", "panel": panel})
         elif message.get("role") == "tool" and isinstance(message.get("name"), str):
-            # A tool run saved beside the reply (source stacks, mail and
-            # file cards). Rendered by the app and the public share page;
-            # never fed to the model (chat_messages_from_row filters).
+            # A tool run saved beside the reply (source stacks, mail,
+            # file cards, generated-image galleries). Rendered by the
+            # app and the public share page; never fed to the model
+            # (chat_messages_from_row filters).
             entry = {
                 "role": "tool",
                 "name": message["name"],
@@ -240,6 +244,16 @@ def chat_row_entries(row):
             for key in ("args", "result"):
                 if isinstance(message.get(key), dict):
                     entry[key] = message[key]
+            # The pictures a tool generated (local file URLs, saved by
+            # the stream): a reload renders the same gallery again.
+            images = message.get("images")
+            if isinstance(images, list):
+                kept_images = [
+                    source for source in images
+                    if isinstance(source, str) and source
+                ]
+                if kept_images:
+                    entry["images"] = kept_images[:MAX_TOOL_IMAGES]
             created_at = message.get("created_at")
             if isinstance(created_at, str) and created_at:
                 entry["created_at"] = created_at
@@ -928,6 +942,15 @@ CHAT_FILE_MAX_PER_FILE = 100_000
 CHAT_FILE_MAX_TOTAL = 1_000_000
 CHAT_FILE_STORE_MAX_CHATS = 100
 _CHAT_FILES: OrderedDict[str, OrderedDict[str, str]] = OrderedDict()
+# Generated pictures (an MCP image tool, for example) are saved as real
+# image files — bytes, not truncated text — under images/… in the same
+# chat workspace, so they appear in the Files tab and download like any
+# other built file. They live in their own capped LRU map next to the
+# text files (uploads stay text-only, so this store is the only place
+# binary image data can enter the workspace).
+CHAT_IMAGE_MAX_PER_IMAGE = 5_000_000
+CHAT_IMAGE_MAX_TOTAL = 30_000_000
+_CHAT_IMAGE_FILES: OrderedDict[str, OrderedDict[str, bytes]] = OrderedDict()
 # Per-chat random tokens that unlock /chat_preview/{chat_id}/{token}/...:
 # the preview iframe renders generated HTML in a sandboxed (opaque) origin,
 # so its subresource requests cannot carry the session cookie. The token
@@ -956,15 +979,161 @@ def _chat_file_map(chat_id: str) -> "OrderedDict[str, str]":
     while len(_CHAT_FILES) > CHAT_FILE_STORE_MAX_CHATS:
         evicted, _ = _CHAT_FILES.popitem(last=False)
         _CHAT_PREVIEW_TOKENS.pop(evicted, None)
+        _CHAT_IMAGE_FILES.pop(evicted, None)
     return files
 
 
+# --- Generated images: the chat's image workspace --------------------------
+
+# The mime types an image file may carry, mapped to the extension its
+# saved path uses.
+_IMAGE_MIME_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/svg+xml": "svg",
+    "image/bmp": "bmp",
+    "image/avif": "avif",
+}
+
+
+def _chat_image_map(chat_id: str) -> "OrderedDict[str, bytes]":
+    """The chat's image map (path -> bytes), LRU-refreshed like the
+    text files and evicted under the same chat cap."""
+    images = _CHAT_IMAGE_FILES.get(chat_id)
+    if images is None:
+        images = OrderedDict()
+        _CHAT_IMAGE_FILES[chat_id] = images
+    else:
+        _CHAT_IMAGE_FILES.move_to_end(chat_id)
+    while len(_CHAT_IMAGE_FILES) > CHAT_FILE_STORE_MAX_CHATS:
+        evicted, _ = _CHAT_IMAGE_FILES.popitem(last=False)
+        _CHAT_FILES.pop(evicted, None)
+        _CHAT_PREVIEW_TOKENS.pop(evicted, None)
+    return images
+
+
+def _store_chat_image(chat_id: str, path: str, data: bytes) -> None:
+    """Save one image's bytes in the chat's image map, honoring the
+    per-image and per-chat byte caps (oldest images drop off first)."""
+    if not data or len(data) > CHAT_IMAGE_MAX_PER_IMAGE:
+        raise ValueError("Image exceeds the chat's image size limit")
+    images = _chat_image_map(chat_id)
+    images.pop(path, None)
+    while (
+        data
+        and sum(len(value) for value in images.values()) + len(data)
+        > CHAT_IMAGE_MAX_TOTAL
+    ):
+        oldest = next(iter(images), None)
+        if oldest is None:
+            break
+        del images[oldest]
+    images[path] = data
+
+
+def _decode_data_image_url(source: str) -> tuple[bytes, str] | None:
+    """(bytes, mime) from a data:image/...;base64,... URL, or None."""
+    match = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", source.strip(), re.DOTALL)
+    if not match:
+        return None
+    mime, blob = match.group(1).lower(), match.group(2)
+    try:
+        data = base64.b64decode(blob, validate=False)
+    except Exception:
+        return None
+    if not data:
+        return None
+    return data, mime
+
+
+async def _download_image(url: str) -> tuple[bytes, str] | None:
+    """(bytes, mime) for a hosted picture, or None when the download
+    fails, is not an image, or is over the size cap."""
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
+            response = await client.get(url)
+        response.raise_for_status()
+    except Exception:
+        return None
+    mime = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    data = response.content
+    if not data or len(data) > CHAT_IMAGE_MAX_PER_IMAGE:
+        return None
+    if mime not in _IMAGE_MIME_EXT:
+        # Some hosts answer a generic type; the URL's own extension is
+        # the fallback signal that this really is a picture.
+        if not re.search(r"\.(png|jpe?g|webp|gif|svg|bmp|avif)([?#].*)?$", url, re.IGNORECASE):
+            return None
+        mime = "image/png"
+    return data, mime
+
+
+async def persist_chat_tool_images(
+    chat_id: str, sources: list[str]
+) -> tuple[list[str], list[str]]:
+    """Save the pictures a tool generated as files in the chat's image
+    workspace.
+
+    Each source is either a base64 data URL (always saved) or a hosted
+    picture URL (downloaded when reachable). Files are named
+    images/generated-<hash>.<ext>, so the same picture twice saves once.
+    Returns (renderable_sources, saved_paths): renderable sources are
+    local file URLs for saved pictures (they stream, cache, and survive
+    reloads) or the original URL when the download failed.
+    """
+    renderable: list[str] = []
+    saved_paths: list[str] = []
+    for source in sources:
+        if not isinstance(source, str) or not source.strip():
+            continue
+        source = source.strip()
+        if source.startswith("data:"):
+            decoded = _decode_data_image_url(source)
+            if decoded is None:
+                renderable.append(source)
+                continue
+            data, mime = decoded
+        elif source.startswith(("http://", "https://")):
+            decoded = await _download_image(source)
+            if decoded is None:
+                # The remote picture stays renderable by its URL even
+                # though it could not be saved as a file.
+                renderable.append(source)
+                continue
+            data, mime = decoded
+        else:
+            continue
+        digest = hashlib.sha1(data).hexdigest()[:10]
+        extension = _IMAGE_MIME_EXT.get(mime, "png")
+        path = f"images/generated-{digest}.{extension}"
+        try:
+            _store_chat_image(chat_id, path, data)
+        except ValueError:
+            renderable.append(source)
+            continue
+        if path not in saved_paths:
+            saved_paths.append(path)
+        renderable.append(f"/api/chat/{chat_id}/file/{path}")
+    return renderable, saved_paths
+
+
 def chat_file_list(chat_id: str) -> list[dict]:
+    """The chat's files: created/uploaded text files plus the generated
+    pictures saved under images/… (the Files tab lists both together)."""
     files = _CHAT_FILES.get(chat_id) or {}
-    return [
+    images = _CHAT_IMAGE_FILES.get(chat_id) or {}
+    listed = [
         {"path": path, "bytes": len(content)}
         for path, content in files.items()
     ]
+    listed.extend(
+        {"path": path, "bytes": len(content)}
+        for path, content in images.items()
+    )
+    return listed
 
 
 def _chat_file_path(path: str) -> str:
@@ -1885,15 +2054,17 @@ async def _chat_stream(
                                     "error": mcp_result["text"]
                                     or "The MCP tool reported an error"
                                 }
-                            elif (
-                                not mcp_result["text"]
-                                and not mcp_result.get("structured")
-                            ):
-                                result = {
-                                    "result": "(the tool returned no output)"
-                                }
                             else:
-                                result = {"text": mcp_result["text"]}
+                                # Image-only results are common for
+                                # picture-generation tools: no text, no
+                                # structured payload — just image content
+                                # items. The images must survive here or
+                                # the chat would never show them (and the
+                                # model would be told the tool returned
+                                # nothing, which reads as a failure).
+                                result = {}
+                                if mcp_result["text"]:
+                                    result["text"] = mcp_result["text"]
                                 if mcp_result.get("structured"):
                                     result["structured"] = mcp_result[
                                         "structured"
@@ -1904,6 +2075,12 @@ async def _chat_stream(
                                 # Files tab render them inline.
                                 if mcp_result.get("images"):
                                     result["images"] = mcp_result["images"]
+                                if not result:
+                                    result = {
+                                        "result": (
+                                            "(the tool returned no output)"
+                                        )
+                                    }
                         elif name in CHAT_GOOGLE_TOOL_NAMES:
                             result = await execute_chat_google_tool(
                                 name, arguments, google_client
@@ -1915,18 +2092,37 @@ async def _chat_stream(
                     except Exception as exc:
                         result = {"error": str(exc) or "The tool failed"}
                     # Generated pictures (an MCP image tool, for example)
-                    # are extracted before anything else: the event and
-                    # the saved history carry them, the model does not.
+                    # are extracted before anything else: they are saved
+                    # as files in the chat's workspace (so the Files tab
+                    # lists them), the event and the saved history carry
+                    # their local URLs, and the model does not see the
+                    # payloads at all.
                     tool_images = extract_tool_images(result)
+                    saved_image_paths: list[str] = []
+                    if tool_images:
+                        try:
+                            tool_images, saved_image_paths = (
+                                await persist_chat_tool_images(
+                                    req.chat_id, tool_images
+                                )
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Could not save the generated images for "
+                                "chat %s", req.chat_id,
+                            )
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
                         # The model never sees the image payloads (a
                         # generated picture is megabytes of base64 that
                         # would only blow the size cap and corrupt the
-                        # run) — it gets a note that they exist.
+                        # run) — it gets a note that they exist, where
+                        # they were saved, and that they are displayed.
                         "content": json.dumps(
-                            result_for_model(result, tool_images or []),
+                            result_for_model(
+                                result, tool_images or [], saved_image_paths
+                            ),
                             ensure_ascii=False,
                         )[:8000],
                     })
@@ -1967,9 +2163,12 @@ async def _chat_stream(
                     if tool_images:
                         saved_event["images"] = tool_images
                     tool_events.append(saved_event)
-                    if name in CHAT_FILE_TOOL_NAMES and not failed:
+                    if (
+                        name in CHAT_FILE_TOOL_NAMES or saved_image_paths
+                    ) and not failed:
                         # Deliver the fresh file list (with the preview
-                        # token) so the frontend can offer downloads and
+                        # token) so the frontend can offer downloads, list
+                        # a just-generated picture in the Files tab, and
                         # point the Browser tab at new HTML while the chat
                         # is still streaming.
                         yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id), 'preview_token': chat_preview_token(req.chat_id)}, ensure_ascii=False)}\n\n"
@@ -2359,13 +2558,21 @@ async def get_shared_agent_file(chat_id: str, path: str):
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
         content = (_CHAT_FILES.get(chat_id) or {}).get(normalized)
-        if content is None:
-            raise HTTPException(status_code=404, detail="Not found")
-        return Response(
-            content=content,
-            media_type=mimetypes.guess_type(normalized)[0]
-            or "application/octet-stream",
-        )
+        if content is not None:
+            return Response(
+                content=content,
+                media_type=mimetypes.guess_type(normalized)[0]
+                or "application/octet-stream",
+            )
+        # A picture a tool generated (images/…) shares the same way —
+        # read-only, no login, served inline so it renders.
+        image_bytes = (_CHAT_IMAGE_FILES.get(chat_id) or {}).get(normalized)
+        if image_bytes is not None:
+            return Response(
+                content=image_bytes,
+                media_type=mimetypes.guess_type(normalized)[0] or "image/png",
+            )
+        raise HTTPException(status_code=404, detail="Not found")
     if share.get("kind") != "agent":
         raise HTTPException(status_code=404, detail="Not found")
     try:
@@ -2389,9 +2596,12 @@ async def get_shared_agent_zip(chat_id: str):
         raise HTTPException(status_code=404, detail="Not found")
     if share.get("kind") == "chat":
         files = _CHAT_FILES.get(chat_id) or {}
+        images = _CHAT_IMAGE_FILES.get(chat_id) or {}
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for file_path, content in files.items():
+                archive.writestr(file_path, content)
+            for file_path, content in images.items():
                 archive.writestr(file_path, content)
         return Response(
             content=buffer.getvalue(),
@@ -2791,7 +3001,9 @@ def list_chat_files(chat_id: str, request: Request):
 
 @app.get("/api/chat/{chat_id}/file/{file_path:path}")
 def download_chat_file(chat_id: str, file_path: str, request: Request):
-    """Deliver one file the chat model built."""
+    """Deliver one file the chat model built (or a picture a tool
+    generated). Images render inline so the chat's <img> cards and the
+    Files tab previews both load them; everything else downloads."""
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -2802,17 +3014,32 @@ def download_chat_file(chat_id: str, file_path: str, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="File not found") from exc
     content = (_CHAT_FILES.get(chat_id) or {}).get(normalized)
-    if content is None:
-        raise HTTPException(status_code=404, detail="File not found")
-    return Response(
-        content,
-        media_type=mimetypes.guess_type(normalized)[0] or "text/plain",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{normalized.rsplit("/", 1)[-1]}"'
-            ),
-        },
-    )
+    if content is not None:
+        return Response(
+            content,
+            media_type=mimetypes.guess_type(normalized)[0] or "text/plain",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{normalized.rsplit("/", 1)[-1]}"'
+                ),
+            },
+        )
+    image_bytes = (_CHAT_IMAGE_FILES.get(chat_id) or {}).get(normalized)
+    if image_bytes is not None:
+        media_type = (
+            mimetypes.guess_type(normalized)[0]
+            or "image/png"
+        )
+        return Response(
+            image_bytes,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": (
+                    f'inline; filename="{normalized.rsplit("/", 1)[-1]}"'
+                ),
+            },
+        )
+    raise HTTPException(status_code=404, detail="File not found")
 
 
 @app.get("/chat_preview/{chat_id}/{preview_token}/{file_path:path}")
@@ -2859,11 +3086,15 @@ def download_chat_files_zip(chat_id: str, request: Request):
     if not _chat_owned_by(chat_id, email):
         raise HTTPException(status_code=404, detail="Chat not found")
     files = _CHAT_FILES.get(chat_id) or {}
-    if not files:
+    images = _CHAT_IMAGE_FILES.get(chat_id) or {}
+    if not files and not images:
         raise HTTPException(status_code=404, detail="No files in this chat yet")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path, content in files.items():
+            archive.writestr(path, content)
+        # Generated pictures ship as real image bytes in the archive.
+        for path, content in images.items():
             archive.writestr(path, content)
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", chat_id).strip("-") or "chat"
     return Response(

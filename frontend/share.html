@@ -54,6 +54,14 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
 .share-files-list a{color:#4da6ff;text-decoration:none;overflow-wrap:anywhere}
 .share-files-list a:hover{text-decoration:underline}
 .share-files-list span.dir{color:#8a8a8a}
+/* A tool run that generated pictures: the image itself is the card. */
+.generated-image-card{background:#24272c;border:1px solid #33373f;border-radius:12px;padding:10px 12px;max-width:80%}
+.generated-image-card .tool-card-head{display:flex;align-items:center;gap:8px;font-size:13px}
+.generated-image-card .tool-card-head svg{width:15px;height:15px;color:#9a9a9a}
+.generated-image-card .tool-name{font-weight:700;color:#ddd}
+.generated-images{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.generated-images figure{margin:0;border-radius:10px;overflow:hidden;background:#1a1a1a;border:1px solid #33373f}
+.generated-images img{display:block;width:100%;max-height:380px;object-fit:contain;cursor:zoom-in;background:#1a1a1a}
 .share-empty{color:#9a9a9a;text-align:center;padding:64px 12px;font-size:15px}
 .share-error{color:#ff9d9d;text-align:center;padding:8px 2px 0;font-size:14px;max-width:80%;align-self:center}
 @media(max-width:700px){
@@ -245,7 +253,8 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"></rect><path d="M3 10h18M8 3v4m8-4v4"></path></svg>',
         check: '<svg viewBox="0 0 24 24" class="mail-tick" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>',
         task: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7l2 2 4-4"></path><path d="M4 17l2 2 4-4"></path><path d="M13 8h7M13 18h7"></path></svg>',
-        user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M5 21c1.5-4 4-6 7-6s5.5 2 7 6"></path></svg>'
+        user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M5 21c1.5-4 4-6 7-6s5.5 2 7 6"></path></svg>',
+        image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="m5 18 5-5 3 3 3-3 3 3"></path></svg>'
     };
 
     function iconSpan(name)
@@ -583,9 +592,67 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         ask_user: "line"
     };
 
+    // The chat's local file URLs (/api/chat/<id>/file/<path>) need the
+    // owner's session; on the public share page the same files are
+    // reachable read-only under /api/share/<id>/files/<path>.
+    function sharedImageSrc(src)
+    {
+        if (typeof src !== "string") return "";
+        var match = src.match(/^\/api\/chat\/[^/]+\/file\/(.+)$/);
+        if (!match) return src;
+        return "/api/share/" + encodeURIComponent(SHARE_ID)
+            + "/files/" + match[1].split("/").map(encodeURIComponent).join("/");
+    }
+
+    // A tool run that generated pictures: the image itself is the card,
+    // exactly like the app's chat renders it.
+    function buildGeneratedImageCard(entry)
+    {
+        var images = (Array.isArray(entry.images) ? entry.images : [])
+            .filter(function (src) { return typeof src === "string" && src; });
+        if (!images.length) return null;
+        var card = document.createElement("div");
+        card.className = "tool-card generated-image-card";
+        var head = document.createElement("div");
+        head.className = "tool-card-head";
+        head.append(iconSpan("image"));
+        var label = document.createElement("span");
+        label.className = "tool-name";
+        label.textContent = "Generated image";
+        head.append(label);
+        card.append(head);
+        var gallery = document.createElement("div");
+        gallery.className = "generated-images";
+        images.forEach(function (src) {
+            var shared = sharedImageSrc(src);
+            var figure = document.createElement("figure");
+            var img = document.createElement("img");
+            img.src = shared;
+            img.alt = "Generated image";
+            img.loading = "lazy";
+            img.addEventListener("click", function () {
+                if (shared.startsWith("data:")) return;
+                window.open(shared, "_blank", "noopener");
+            });
+            figure.append(img);
+            gallery.append(figure);
+        });
+        card.append(gallery);
+        return card;
+    }
+
     function buildToolCard(entry)
     {
         if (!entry || typeof entry.name !== "string") return null;
+        // An MCP tool run with generated pictures renders its gallery.
+        var generated = Array.isArray(entry.images)
+            ? entry.images.filter(function (src) {
+                return typeof src === "string" && src;
+            })
+            : [];
+        if (generated.length && String(entry.name).indexOf("mcp__") === 0) {
+            return buildGeneratedImageCard(entry);
+        }
         var kind = CARD_KINDS[entry.name];
         if (!kind) return null;
         if (kind === "sources") return buildSourcesCard(entry);

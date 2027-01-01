@@ -4653,10 +4653,97 @@
         // tool runs its animated pipeline plays; the finished activity
         // swaps in the tool's own card, or the done pipeline itself for
         // tools that have none (inbox searches, calendar listings).
+
+        // The big in-chat rendering of a tool run that generated
+        // pictures: the image itself is the card — not the prompt text,
+        // not a small strip — plus where it was saved. Click opens the
+        // full-size picture.
+        function buildGeneratedImageCard(entry, images)
+        {
+            const card = document.createElement("div");
+            card.className = "tool-card generated-image-card";
+            const head = document.createElement("div");
+            head.className = "tool-card-head";
+            const dot = document.createElement("span");
+            dot.className = "tool-dot";
+            head.append(dot);
+            const label = document.createElement("span");
+            label.className = "tool-name";
+            label.textContent = String(entry.name)
+                .replace(/^mcp__/, "")
+                .replace(/__/g, " · ")
+                .replace(/_/g, " ");
+            head.append(label);
+            const badge = document.createElement("span");
+            badge.className = "generated-image-badge";
+            badge.textContent = "Generated image";
+            head.append(badge);
+            card.append(head);
+            const gallery = document.createElement("div");
+            gallery.className = "generated-images";
+            const savedLinks = [];
+            images.forEach(src => {
+                const frame = document.createElement("figure");
+                const img = document.createElement("img");
+                img.src = src;
+                img.alt = "Generated image";
+                img.loading = "lazy";
+                img.addEventListener("click", () => {
+                    if (src.startsWith("data:")) {
+                        const link = document.createElement("a");
+                        link.href = src;
+                        link.download = "generated-image.png";
+                        link.target = "_blank";
+                        link.rel = "noopener";
+                        document.body.append(link);
+                        link.click();
+                        link.remove();
+                    } else {
+                        window.open(src, "_blank", "noopener");
+                    }
+                });
+                frame.append(img);
+                gallery.append(frame);
+                if (src.startsWith("/api/chat/")) {
+                    const name = decodeURIComponent(
+                        src.split("/").pop() || "image"
+                    );
+                    if (!savedLinks.some(item => item.name === name)) {
+                        savedLinks.push({name, href: src});
+                    }
+                }
+            });
+            card.append(gallery);
+            if (savedLinks.length) {
+                const saved = document.createElement("div");
+                saved.className = "generated-image-saved";
+                const note = document.createElement("span");
+                note.textContent = "Saved to Files";
+                saved.append(note);
+                savedLinks.forEach(item => {
+                    const link = document.createElement("a");
+                    link.href = item.href;
+                    link.target = "_blank";
+                    link.rel = "noopener";
+                    link.textContent = item.name;
+                    saved.append(link);
+                });
+                card.append(saved);
+            }
+            return card;
+        }
+
         function buildMcpToolCard(entry, context = {})
         {
-            // A connected MCP server's tool: a generic card with the
-            // readable args/result and any generated pictures.
+            // A connected MCP server's tool. When it generated pictures
+            // the card is the picture — the big gallery card renders
+            // right in the chat, with the file it was saved as.
+            const generated = Array.isArray(entry.images)
+                ? entry.images.filter(src => typeof src === "string" && src)
+                : [];
+            if (generated.length) {
+                return buildGeneratedImageCard(entry, generated);
+            }
             const card = document.createElement("div");
             card.className = "tool-card mcp-tool-card";
             const head = document.createElement("div");
@@ -4698,22 +4785,6 @@
                         ([k, v]) => k + ": " + (typeof v === "string" ? v.slice(0, 80) : JSON.stringify(v).slice(0, 80))
                     ).join(" · ");
                 card.append(line);
-            }
-            const images = Array.isArray(entry.images)
-                ? entry.images.filter(src => typeof src === "string")
-                : [];
-            if (images.length) {
-                const strip = document.createElement("div");
-                strip.className = "tool-images";
-                images.forEach(src => {
-                    const img = document.createElement("img");
-                    img.src = src;
-                    img.alt = "Generated image";
-                    img.loading = "lazy";
-                    img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
-                    strip.append(img);
-                });
-                card.append(strip);
             }
             return card;
         }
@@ -5356,6 +5427,17 @@
             return typeof path === "string" && path.toLowerCase().endsWith(".html");
         }
 
+        // A file the chat should treat as a picture: the images/ folder
+        // the backend saves generated pictures into, or any image
+        // extension.
+        function isImagePath(path)
+        {
+            if (typeof path !== "string") return false;
+            const lowered = path.toLowerCase();
+            return lowered.startsWith("images/")
+                || /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lowered);
+        }
+
         let chat_preview_token_value = null;
         const chat_html_seen = new Set();
 
@@ -5435,7 +5517,21 @@
                 const link = document.createElement("a");
                 link.href = "/api/chat/" + encodeURIComponent(current_chat_id)
                     + "/file/" + file.path.split("/").map(encodeURIComponent).join("/");
-                link.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
+                // Generated pictures list with a thumbnail next to their
+                // name, so the Files tab shows the image itself.
+                if (isImagePath(file.path)) {
+                    const thumb = document.createElement("img");
+                    thumb.className = "chat-file-thumb";
+                    thumb.src = link.href;
+                    thumb.alt = "";
+                    thumb.loading = "lazy";
+                    link.append(thumb);
+                    const label = document.createElement("span");
+                    label.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
+                    link.append(label);
+                } else {
+                    link.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
+                }
                 item.append(link);
                 list.append(item);
             }

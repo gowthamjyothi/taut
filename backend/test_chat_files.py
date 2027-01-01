@@ -8,13 +8,15 @@ a `files` SSE event keeps the frontend's Files tab live.
 """
 
 import asyncio
+import base64
 import io
 import json
 import unittest
 import zipfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from agents import mcp_client
 from app import server as server_module
 from app.server import ChatRequest
 from fastapi import HTTPException
@@ -631,6 +633,235 @@ class ChatFilesEndpointTests(unittest.TestCase):
         ):
             server_module.download_chat_files_zip(CHAT_ID, _fake_request())
         self.assertEqual(ctx.exception.status_code, 404)
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0bpicture-bytes"
+
+
+def _png_data_url(payload: bytes = PNG_BYTES) -> str:
+    return "data:image/png;base64," + base64.b64encode(payload).decode()
+
+
+class ChatGeneratedImageStoreTests(unittest.IsolatedAsyncioTestCase):
+    """Pictures a tool generated are saved as real image files in the
+    chat's workspace: they appear in the file list, download like any
+    built file, and render from their local URL."""
+
+    CHAT = "chat-img-1"
+
+    def setUp(self):
+        server_module._CHAT_FILES.pop(self.CHAT, None)
+        server_module._CHAT_IMAGE_FILES.pop(self.CHAT, None)
+
+    async def test_data_url_image_is_saved_and_served(self):
+        renderable, saved = await server_module.persist_chat_tool_images(
+            self.CHAT, [_png_data_url()]
+        )
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].startswith("images/generated-"))
+        self.assertTrue(saved[0].endswith(".png"))
+        self.assertEqual(
+            renderable,
+            [f"/api/chat/{self.CHAT}/file/{saved[0]}"],
+        )
+        # The Files tab lists the picture next to the built files.
+        self.assertEqual(
+            server_module.chat_file_list(self.CHAT),
+            [{"path": saved[0], "bytes": len(PNG_BYTES)}],
+        )
+        # The download endpoint serves the real bytes inline (so the
+        # chat's <img> cards and the Files tab previews render it).
+        table = FakeChatTable()
+        with patch.object(server_module, "sup", _fake_sup(table)):
+            response = server_module.download_chat_file(
+                self.CHAT, saved[0], _fake_request(),
+            )
+        self.assertEqual(response.body, PNG_BYTES)
+        self.assertEqual(response.media_type, "image/png")
+        self.assertEqual(
+            response.headers["content-disposition"],
+            f'inline; filename="{saved[0].rsplit("/", 1)[-1]}"',
+        )
+        # The zip ships the picture too.
+        with patch.object(server_module, "sup", _fake_sup(table)):
+            zipped = server_module.download_chat_files_zip(
+                self.CHAT, _fake_request(),
+            )
+        with zipfile.ZipFile(io.BytesIO(zipped.body)) as archive:
+            self.assertEqual(archive.namelist(), [saved[0]])
+            self.assertEqual(archive.read(saved[0]), PNG_BYTES)
+
+    async def test_remote_picture_downloads_and_saves(self):
+        jpeg = b"\xff\xd8\xff\xe0jpeg-here"
+        with patch.object(
+            server_module, "_download_image", AsyncMock(return_value=(jpeg, "image/jpeg"))
+        ):
+            renderable, saved = await server_module.persist_chat_tool_images(
+                self.CHAT, ["https://cdn.example.test/pic?size=large"]
+            )
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].endswith(".jpg"))
+        self.assertEqual(
+            renderable, [f"/api/chat/{self.CHAT}/file/{saved[0]}"]
+        )
+        self.assertIn(
+            {"path": saved[0], "bytes": len(jpeg)},
+            server_module.chat_file_list(self.CHAT),
+        )
+
+    async def test_unreachable_remote_picture_keeps_its_url(self):
+        with patch.object(
+            server_module, "_download_image", AsyncMock(return_value=None)
+        ):
+            renderable, saved = await server_module.persist_chat_tool_images(
+                self.CHAT, ["https://cdn.example.test/gone.png"]
+            )
+        # Nothing was saved, but the chat can still render the picture
+        # by its remote URL.
+        self.assertEqual(saved, [])
+        self.assertEqual(renderable, ["https://cdn.example.test/gone.png"])
+        self.assertEqual(server_module.chat_file_list(self.CHAT), [])
+
+    async def test_oversized_picture_is_not_saved(self):
+        huge = b"x" * (server_module.CHAT_IMAGE_MAX_PER_IMAGE + 1)
+        source = _png_data_url(huge)
+        renderable, saved = await server_module.persist_chat_tool_images(
+            self.CHAT, [source]
+        )
+        self.assertEqual(saved, [])
+        self.assertEqual(renderable, [source])
+        self.assertEqual(server_module.chat_file_list(self.CHAT), [])
+
+    async def test_same_picture_saves_once(self):
+        # The path is a hash of the bytes, so the same picture saved
+        # again lands on the same file instead of stacking copies.
+        first_renderable, first_saved = (
+            await server_module.persist_chat_tool_images(
+                self.CHAT, [_png_data_url()]
+            )
+        )
+        again_renderable, again_saved = (
+            await server_module.persist_chat_tool_images(
+                self.CHAT, [_png_data_url()]
+            )
+        )
+        self.assertEqual(first_saved, again_saved)
+        self.assertEqual(first_renderable, again_renderable)
+        self.assertEqual(
+            [entry["path"] for entry in server_module.chat_file_list(self.CHAT)],
+            first_saved,
+        )
+
+
+class ChatGeneratedImageFlowTests(unittest.IsolatedAsyncioTestCase):
+    """An MCP image tool's pictures ride the events as local file URLs,
+    land in the Files tab, and the model is told what was saved."""
+
+    CHAT = "chat-img-2"
+    SERVER_URL = "https://mcp.example.test/server"
+
+    def setUp(self):
+        server_module._CHAT_FILES.pop(self.CHAT, None)
+        server_module._CHAT_IMAGE_FILES.pop(self.CHAT, None)
+        # The chat flow reads its MCP servers from the memory lane; the
+        # previous state is saved so nothing leaks into other tests.
+        self._saved_memory = dict(server_module._MCP_MEMORY)
+        self._saved_table_flag = server_module._MCP_TABLE_UNAVAILABLE
+        server_module._MCP_TABLE_UNAVAILABLE = True
+        server_module._MCP_MEMORY.clear()
+        server_module._MCP_MEMORY[EMAIL] = [
+            {"name": "imggen", "url": self.SERVER_URL}
+        ]
+
+    def tearDown(self):
+        server_module._MCP_MEMORY.clear()
+        server_module._MCP_MEMORY.update(self._saved_memory)
+        server_module._MCP_TABLE_UNAVAILABLE = self._saved_table_flag
+
+    async def test_image_tool_saves_and_streams_local_urls(self):
+        llm = FakeChatLLM([
+            FakeStream([_tool_call_chunk(
+                0, "call-1", "mcp__imggen__create",
+                '{"prompt": "a red panda"}',
+            )]),
+            FakeStream([_content_chunk("Here is your red panda.")]),
+        ])
+        table = FakeChatTable()
+        catalog = [{
+            "name": "create",
+            "description": "Generate a picture.",
+            "inputSchema": {"type": "object"},
+        }]
+        call_tool = AsyncMock(return_value={
+            "text": "",
+            "structured": None,
+            "images": [{"data": base64.b64encode(PNG_BYTES).decode(), "mimeType": "image/png"}],
+            "is_error": False,
+        })
+        req = ChatRequest(
+            chat_id=self.CHAT, user_prompt="draw a red panda", effort="low",
+        )
+        request = _fake_request({"email": EMAIL, "provider": "github"})
+        with (
+            patch.object(server_module, "llm", llm),
+            patch.object(server_module, "sup", _fake_sup(table)),
+            patch.object(mcp_client, "list_tools", AsyncMock(return_value=catalog)),
+            patch.object(mcp_client, "call_tool", call_tool),
+        ):
+            response = await server_module.get_response(req, request)
+            body = "".join([part async for part in response.body_iterator])
+        events = _sse_events(body)
+
+        # The finished activity carries the LOCAL file URL (not the
+        # megabyte data URL), and the Files tab list follows.
+        finished = next(
+            event for event in events
+            if event["type"] == "tool_activity"
+            and event.get("status") == "completed"
+        )
+        self.assertEqual(len(finished["images"]), 1)
+        local_url = finished["images"][0]
+        self.assertTrue(local_url.startswith(
+            f"/api/chat/{self.CHAT}/file/images/generated-"
+        ))
+        files_events = [event for event in events if event["type"] == "files"]
+        self.assertEqual(len(files_events), 1)
+        self.assertEqual(
+            [entry["path"] for entry in files_events[0]["files"]],
+            [local_url.split("/file/", 1)[1]],
+        )
+        # The saved history (the reload cards) carries the same URL.
+        saved = json.loads(table.updates[0]["content"])
+        saved_tool = next(
+            entry for entry in saved if entry.get("role") == "tool"
+        )
+        self.assertEqual(saved_tool["images"], [local_url])
+        # And the reload path (/api/get_chat) keeps the images on the
+        # tool entry, so the gallery renders again after a refresh.
+        reload_entries = server_module.chat_row_entries({"content": saved})
+        reload_tool = next(
+            entry for entry in reload_entries if entry.get("role") == "tool"
+        )
+        self.assertEqual(reload_tool["images"], [local_url])
+        # The model's round two saw a note with the saved file, never
+        # the base64 payload.
+        tool_message = next(
+            message
+            for message in llm.requests[1]["messages"]
+            if message["role"] == "tool"
+        )
+        parsed = json.loads(tool_message["content"])
+        self.assertNotIn("images", parsed)
+        note = parsed["images_generated"]
+        self.assertIn("shown to the user", note)
+        self.assertIn("images/generated-", note)
+        self.assertIn("Files tab", note)
+        self.assertNotIn(base64.b64encode(PNG_BYTES).decode(), tool_message["content"])
+        # And the file itself is in the chat's workspace.
+        self.assertEqual(
+            [entry["path"] for entry in server_module.chat_file_list(self.CHAT)],
+            [local_url.split("/file/", 1)[1]],
+        )
 
 
 if __name__ == "__main__":

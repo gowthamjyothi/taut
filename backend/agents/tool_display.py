@@ -367,15 +367,17 @@ def extract_tool_images(result) -> list[str]:
     return unique
 
 
-def result_for_model(result, images: list[str]) -> dict:
+def result_for_model(result, images: list[str], saved_paths=()) -> dict:
     """The tool result the LLM should see: identical to ``result`` but
     with the image payloads replaced by a short note.
 
     A generated picture can be megabytes of base64 — sending it to the
     model does nothing but blow the tool-message size cap and corrupt
     the run (the model sees a truncated, unreadable JSON blob). The
-    model just needs to know the pictures exist and are shown to the
-    user; the event stream keeps the real sources for the UI.
+    model just needs to know the pictures exist, that they are already
+    displayed to the user in the chat, and where they were saved, so it
+    never re-generates them; the event stream keeps the real sources
+    for the UI.
     """
     if not isinstance(result, dict):
         return result
@@ -383,11 +385,21 @@ def result_for_model(result, images: list[str]) -> dict:
         key: value for key, value in result.items() if key != "images"
     }
     if images:
-        trimmed["images_generated"] = (
+        note = (
             f"{len(images)} image(s) were generated and are shown to the "
-            "user; describe them briefly if relevant, do not attempt to "
-            "include the image data."
+            "user in the chat"
         )
+        paths = [str(path) for path in (saved_paths or []) if path]
+        if paths:
+            note += (
+                " and saved to the chat's Files tab as "
+                + ", ".join(paths[: MAX_TOOL_IMAGES])
+            )
+        note += (
+            ". Describe them briefly if relevant, do not attempt to "
+            "include the image data, and do not generate them again."
+        )
+        trimmed["images_generated"] = note
     # Any remaining oversized base64-ish string (embedded in structured
     # output instead of an image field) is collapsed too.
     if isinstance(trimmed.get("structured"), (dict, list)):

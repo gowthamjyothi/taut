@@ -216,6 +216,21 @@ a { color: var(--accent); text-decoration: none; }
 .tool-card .t-images img { height: 110px; border-radius: 10px; border: 1px solid var(--line); flex: none; cursor: zoom-in; }
 .sheet-body .t-images img { height: 130px; }
 
+/* A tool run that generated pictures: the image is the card. */
+.tool-card .t-badge {
+  margin-left: auto; font-size: 9.5px; letter-spacing: 1.1px; text-transform: uppercase;
+  color: var(--dim); border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 8px; white-space: nowrap;
+}
+.tool-card .gen-images { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.tool-card .gen-images figure { margin: 0; border-radius: 10px; overflow: hidden; background: #0b0b10; border: 1px solid var(--line); }
+.tool-card .gen-images img { display: block; width: 100%; max-height: 300px; object-fit: contain; cursor: zoom-in; background: #0b0b10; }
+.tool-card .gen-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--dim); font-size: 11.5px; }
+.tool-card .gen-saved a { margin-top: 0; color: var(--accent); word-break: break-all; }
+
+/* Markdown pictures inside replies. */
+.markdown-body img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; border: 1px solid var(--line); margin: 8px 0; }
+
 /* ask_user card */
 .ask-user-card {
   border: 1px solid #3d3d46; border-radius: 16px; background: #0b0b10;
@@ -374,6 +389,7 @@ a { color: var(--accent); text-decoration: none; }
 }
 .file-row .f-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: break-all; }
 .file-row .f-dl { color: var(--accent); font-size: 13px; flex: none; }
+.file-row .f-thumb { width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; flex: none; background: #0b0b10; }
 .file-row.dir-row { color: var(--faint); background: transparent; border-style: dashed; }
 .file-check { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
 
@@ -1177,6 +1193,7 @@ function stripForSpeech(text) {
   return String(text || "")
     .replace(/```[\s\S]*?```/g, " (code block) ")
     .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " (image) ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[#*_>|]/g, " ")
     .replace(/\s+/g, " ")
@@ -1304,6 +1321,12 @@ function renderCardResult(entry, fileHref) {
   return wrap;
 }
 function buildToolCard(entry, fileHref) {
+  // A tool run that generated pictures renders the picture itself as
+  // the card — big, in the chat — plus the file it was saved as.
+  const genImages = Array.isArray(entry.images)
+    ? entry.images.filter(src => typeof src === "string" && src)
+    : [];
+  if (genImages.length) return buildGeneratedImageCard(entry, genImages);
   const card = el("div", "tool-card" + (entry.status === "error" ? " error" : entry.status === "completed" ? " completed" : ""));
   if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
   const head = el("div", "tool-card-head");
@@ -1314,22 +1337,56 @@ function buildToolCard(entry, fileHref) {
   if (argsLine) card.append(el("div", "t-args", argsLine));
   const resultEl = renderCardResult(entry, fileHref);
   if (resultEl) card.append(resultEl);
-  // Generated pictures the tool returned (an MCP image tool, for
-  // example) render right in the card — both live and on reload.
-  const images = Array.isArray(entry.images)
-    ? entry.images.filter(src => typeof src === "string")
-    : [];
-  if (images.length) {
-    const strip = el("div", "t-images");
-    images.forEach(src => {
-      const img = document.createElement("img");
-      img.src = src;
-      img.alt = "Generated image";
-      img.loading = "lazy";
-      img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
-      strip.append(img);
+  return card;
+}
+function buildGeneratedImageCard(entry, images) {
+  const card = el("div", "tool-card generated-image-card" + (entry.status === "error" ? " error" : " completed"));
+  if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
+  const head = el("div", "tool-card-head");
+  head.append(el("span", "t-dot"));
+  head.append(el("span", "t-name", prettyToolName(entry.name)));
+  head.append(el("span", "t-badge", "Generated image"));
+  card.append(head);
+  const gallery = el("div", "gen-images");
+  const saved = [];
+  images.forEach(src => {
+    const figure = el("figure");
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "Generated image";
+    img.loading = "lazy";
+    img.addEventListener("click", () => {
+      if (src.startsWith("data:")) {
+        const a = document.createElement("a");
+        a.href = src;
+        a.download = "generated-image.png";
+        document.body.append(a);
+        a.click();
+        a.remove();
+      } else {
+        window.open(src, "_blank", "noopener");
+      }
     });
-    card.append(strip);
+    figure.append(img);
+    gallery.append(figure);
+    if (src.startsWith("/api/chat/")) {
+      const name = decodeURIComponent(src.split("/").pop() || "image");
+      if (!saved.some(item => item.name === name)) saved.push({ name, href: src });
+    }
+  });
+  card.append(gallery);
+  if (saved.length) {
+    const row = el("div", "gen-saved");
+    row.append(el("span", "gen-saved-note", "Saved to Files"));
+    saved.forEach(item => {
+      const link = document.createElement("a");
+      link.href = item.href;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = item.name;
+      row.append(link);
+    });
+    card.append(row);
   }
   return card;
 }
@@ -1572,6 +1629,24 @@ async function loadRecommendations(prompt, response, anchor, mode) {
 }
 
 /* ---------------- chat files + upload ---------------- */
+function isImagePath(path) {
+  if (typeof path !== "string") return false;
+  const lowered = path.toLowerCase();
+  return lowered.startsWith("images/") ||
+    /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lowered);
+}
+function filePathOf(file) {
+  // The Files API answers {path, bytes} objects; be robust to the
+  // plain-string shape too.
+  if (typeof file === "string") return file;
+  return file && typeof file.path === "string" ? file.path : "";
+}
+function fileBytesOf(file) {
+  if (file && typeof file === "object" && typeof file.bytes === "number") {
+    return file.bytes;
+  }
+  return null;
+}
 async function loadChatFiles() {
   if (!S.chatId) return;
   const res = await api("/api/chat/" + encodeURIComponent(S.chatId) + "/files", { err: "Could not load files" });
@@ -1583,14 +1658,29 @@ function renderChatFilesSheet() {
   const body = $("filesBody");
   body.replaceChildren();
   if (!S.chatFiles.length) {
-    body.append(el("p", "empty-note", "No files yet. The model’s created files and your uploads appear here."));
+    body.append(el("p", "empty-note", "No files yet. The model’s created files, generated pictures, and your uploads appear here."));
   }
-  S.chatFiles.forEach(path => {
+  S.chatFiles.forEach(file => {
+    const path = filePathOf(file);
+    if (!path) return;
     const row = el("div", "file-row");
-    row.append(el("span", "f-name", path));
+    // Generated pictures list with a thumbnail so the image itself is
+    // visible right in the Files tab.
+    if (isImagePath(path)) {
+      const thumb = document.createElement("img");
+      thumb.className = "f-thumb";
+      thumb.src = chatFileHref(path);
+      thumb.alt = "";
+      thumb.loading = "lazy";
+      row.append(thumb);
+      const name = el("span", "f-name", path + (fileBytesOf(file) !== null ? " · " + fileBytesOf(file) + " bytes" : ""));
+      row.append(name);
+    } else {
+      row.append(el("span", "f-name", path + (fileBytesOf(file) !== null ? " · " + fileBytesOf(file) + " bytes" : "")));
+    }
     const dl = document.createElement("a");
     dl.className = "f-dl";
-    dl.textContent = "Download";
+    dl.textContent = "Open";
     dl.href = chatFileHref(path);
     dl.target = "_blank";
     dl.rel = "noopener";

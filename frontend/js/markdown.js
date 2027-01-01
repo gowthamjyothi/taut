@@ -27,6 +27,14 @@ function renderInlineMarkdown(text)
     });
     html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
     html = html.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+    // A picture the model links ("![a cat](https://…/cat.png)") renders
+    // as a real image in the chat — text and alt are already escaped,
+    // and only http(s) URLs pass, so the old "! here it is" link-only
+    // rendering is gone.
+    html = html.replace(
+        /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<img src="$2" alt="$1" title="$1" loading="lazy" class="md-image">'
+    );
     html = html.replace(
         /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
         '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
