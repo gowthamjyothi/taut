@@ -48,7 +48,11 @@ connect external MCP servers by URL (streamable HTTP or HTTP+SSE):
 click **＋MCP** beside the attach button in the composer (or the **MCP
 servers** link beside BYOK, or the entry in the Your Works dropdown),
 enter a name and the server URL, and TAUT connects immediately — the
-dialog reports how many tools it found.
+dialog reports how many tools it found. Those tools join every chat
+request as `mcp__<server>__<tool>` functions the model calls like any
+other tool, dispatched through `agents/mcp_client.py`. Unreachable
+servers are skipped per turn with a note in the prompt instead of
+failing the message; tool catalogs are cached per URL for five minutes.
 
 Servers that require credentials work too: pick **Bearer token (API
 key)**, **Basic (username + password)**, or **Custom header** (e.g.
@@ -58,22 +62,34 @@ and non-authenticated servers sit side by side (the authenticated ones
 show a 🔒 badge), and the credentials ride every catalog listing and
 tool call for that server. They are stored in the `taut_mcp_servers`
 table's `auth` column as JSON and never echoed back to any browser (the
-list endpoint reports only `authenticated` + `auth_type`). On an older
-table without the column, add it to persist them across restarts:
+list endpoint reports only `authenticated` + `auth_type`).
+
+Servers persist in the `taut_mcp_servers` table. Create it once in
+Supabase (SQL editor → New query):
 
 ```sql
-ALTER TABLE taut_mcp_servers ADD COLUMN auth TEXT;
-``` Those tools join every chat
-request as `mcp__<server>__<tool>` functions the model calls like any
-other tool, dispatched through `agents/mcp_client.py`. Unreachable
-servers are skipped per turn with a note in the prompt instead of
-failing the message; tool catalogs are cached per URL for five minutes.
+create table if not exists taut_mcp_servers (
+    email      text not null,
+    name       text not null,
+    url        text not null,
+    auth       text,
+    created_at timestamptz not null default now(),
+    primary key (email, name)
+);
+```
 
-Servers persist in the `taut_mcp_servers` table (create it with
-`email`, `name`, `url`); when the table is unavailable the servers stay
-in memory for the process, so the feature works either way. Up to 10
-servers per user; remove one from the same dialog
-(`DELETE /api/mcp_servers/{name}`).
+The primary key makes re-adding a server under the same name an update
+instead of a duplicate row, and `created_at` orders the list (newest
+last). The `auth` column holds the credentials as JSON — a table
+created before it existed just needs
+`alter table taut_mcp_servers add column auth text;` (until then the
+credentials work but stay in memory for the process). When the table
+itself is missing, connected servers stay in memory for the process —
+so the feature works either way, but a restart loses them: create the
+table, then restart the service. RLS can stay off (TAUT's backend
+connects with one key and does its own user authentication; a service
+role key bypasses RLS anyway). Up to 10 servers per user; remove one
+from the same dialog (`DELETE /api/mcp_servers/{name}`).
 
 ## Chat file uploads and read_file
 
