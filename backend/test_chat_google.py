@@ -1149,69 +1149,173 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
 # --- Agent plugin wiring tests -----------------------------------------------
 
 
-class AgentGoogleEnvironmentRemovedTests(unittest.TestCase):
-    """The google plugin is retired: the coding agent's MCP subprocess
-    must never receive the Google connection again — those tools live
-    in the Browser tab's Google apps lane now."""
+class AgentGoogleEnvironmentTests(unittest.TestCase):
+    """The google plugin is back: the coding agent's MCP subprocess may
+    receive the Google connection, but only through the gated hook —
+    plugin enabled, login allowed, app client configured, and a stored
+    refresh token for the signed-in user."""
 
-    def test_manager_has_no_google_environment_hook(self):
+    def test_manager_exposes_the_gated_google_env_hook(self):
         from agents.manager import AgentManager
 
-        self.assertFalse(hasattr(AgentManager, "_google_environment"))
+        self.assertTrue(hasattr(AgentManager, "_google_connection_env"))
 
-    def test_mcp_session_never_injects_google_env(self):
-        import inspect
+    def _manager_with_db(self, rows=None):
+        from agents.manager import AgentManager
 
-        from agents import manager as manager_module
+        manager = object.__new__(AgentManager)
+        manager.db = SimpleNamespace(
+            table=lambda _name: FakeGoogleTable(rows)
+        )
+        return manager
 
-        source = inspect.getsource(manager_module.AgentManager._mcp_session)
-        # The actual env keys the Google connection used to travel in —
-        # none of them may reach the coding agent's MCP subprocess.
-        for key in (
-            "TAUT_GOOGLE_CLIENT_ID",
-            "TAUT_GOOGLE_CLIENT_SECRET",
-            "TAUT_GOOGLE_REFRESH_TOKEN",
-            "TAUT_GOOGLE_ACCOUNT_EMAIL",
+    def test_google_env_requires_every_gate(self):
+        from agents import login_context
+
+        login_context.clear_login_context()
+        self.addCleanup(login_context.clear_login_context)
+        manager = self._manager_with_db(
+            [{"email": EMAIL, "refresh_token": "rt"}]
+        )
+        env = {"google_client_id": "cid", "google_client_secret": "csecret"}
+        with patch.dict("os.environ", env, clear=False):
+            # Plugin off: no Google env, whatever else is true.
+            self.assertEqual(
+                manager._google_connection_env(EMAIL, False), {}
+            )
+            # No email (utility runs): no Google env.
+            self.assertEqual(manager._google_connection_env(None, True), {})
+            # Every gate open: the four vars travel.
+            full = manager._google_connection_env(EMAIL, True)
+            self.assertEqual(
+                full,
+                {
+                    "TAUT_GOOGLE_CLIENT_ID": "cid",
+                    "TAUT_GOOGLE_CLIENT_SECRET": "csecret",
+                    "TAUT_GOOGLE_REFRESH_TOKEN": "rt",
+                    "TAUT_GOOGLE_ACCOUNT_EMAIL": EMAIL,
+                },
+            )
+
+    def test_google_env_blocked_without_a_stored_connection(self):
+        from agents import login_context
+
+        login_context.clear_login_context()
+        self.addCleanup(login_context.clear_login_context)
+        for rows in (None, [{"email": EMAIL, "refresh_token": ""}]):
+            manager = self._manager_with_db(rows)
+            with patch.dict(
+                "os.environ",
+                {"google_client_id": "cid", "google_client_secret": "csecret"},
+                clear=False,
+            ):
+                self.assertEqual(
+                    manager._google_connection_env(EMAIL, True), {}
+                )
+
+    def test_google_env_blocked_for_a_github_login_request(self):
+        from agents import login_context
+
+        # Inside a request, only a Google sign-in may use the stored
+        # connection: a GitHub login with the same email gets nothing.
+        login_context.set_login_context(EMAIL, "github")
+        self.addCleanup(login_context.clear_login_context)
+        manager = self._manager_with_db(
+            [{"email": EMAIL, "refresh_token": "rt"}]
+        )
+        with patch.dict(
+            "os.environ",
+            {"google_client_id": "cid", "google_client_secret": "csecret"},
+            clear=False,
         ):
-            self.assertNotIn(f'"{key}"', source)
+            self.assertEqual(manager._google_connection_env(EMAIL, True), {})
+
+    def test_google_env_blocked_without_the_app_oauth_client(self):
+        from agents import login_context
+
+        login_context.clear_login_context()
+        self.addCleanup(login_context.clear_login_context)
+        manager = self._manager_with_db(
+            [{"email": EMAIL, "refresh_token": "rt"}]
+        )
+        env = {k: "" for k in ("google_client_id", "google_client_secret")}
+        with patch.dict("os.environ", env, clear=False):
+            self.assertEqual(manager._google_connection_env(EMAIL, True), {})
 
 
 class GooglePluginCatalogTests(unittest.TestCase):
-    def test_google_plugin_is_no_longer_advertised(self):
+    def test_google_plugin_is_advertised_again(self):
         from app.github_app import plugin_catalog
 
         catalog = {plugin["id"] for plugin in plugin_catalog()}
-        self.assertNotIn("google", catalog)
+        self.assertIn("google", catalog)
         # The coding agent keeps its real plugins.
         self.assertIn("github", catalog)
         self.assertIn("web", catalog)
 
+    def test_google_plugin_lists_every_google_tool(self):
+        from app.github_app import plugin_catalog
 
-# --- Retired plugin handling + GitHub email selection -------------------------
+        plugin = next(
+            item for item in plugin_catalog() if item["id"] == "google"
+        )
+        self.assertEqual(
+            plugin["tools"],
+            [
+                "gmail_search",
+                "gmail_read",
+                "gmail_send",
+                "gmail_reply",
+                "tasks_list",
+                "tasks_create",
+                "tasks_complete",
+                "calendar_list_events",
+                "calendar_create_event",
+            ],
+        )
+        # No authorize flow of its own: it rides the Google sign-in's
+        # stored connection.
+        self.assertEqual(plugin["auth"], {"kind": "none"})
 
 
-class PluginRetiredTests(unittest.IsolatedAsyncioTestCase):
+# --- Plugin persistence + GitHub email selection ------------------------------
+
+
+class PluginToggleTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         server_module._GOOGLE_CLIENTS.clear()
         self.addCleanup(server_module._GOOGLE_CLIENTS.clear)
 
-    async def test_toggling_the_retired_google_plugin_is_unknown(self):
+    async def test_toggling_the_google_plugin_is_known(self):
+        # The google plugin is a catalog entry again: toggling it on
+        # saves it for the agent instead of a 404.
         from app.server import AgentPluginToggleRequest
 
         request = _fake_request({"email": EMAIL, "provider": "google"})
         req = AgentPluginToggleRequest(enabled=True)
+        saved = {}
+
+        async def fake_get_plugins(_agent_id, _email):
+            return {"plugins": ["web"]}
+
+        async def fake_save_plugins(_agent_id, _email, plugins):
+            saved.update({"plugins": sorted(plugins)})
+            return {"plugins": sorted(plugins)}
+
         with (
-            patch.object(server_module, "sup", _fake_sup(
-                FakeChatTable(),
-                FakeGoogleTable(rows=[{"email": EMAIL, "refresh_token": "rt"}]),
-            )),
-            self.assertRaises(server_module.HTTPException) as raised,
+            patch.object(
+                server_module, "agent_manager",
+                SimpleNamespace(
+                    get_plugins=fake_get_plugins,
+                    save_plugins=fake_save_plugins,
+                ),
+            ),
         ):
-            await server_module.toggle_agent_plugin(
+            result = await server_module.toggle_agent_plugin(
                 "agent-1", "google", req, request
             )
-        self.assertEqual(raised.exception.status_code, 404)
-        self.assertIn("Unknown plugin", str(raised.exception.detail))
+        self.assertEqual(result, {"plugins": ["google", "web"]})
+        self.assertEqual(saved["plugins"], ["google", "web"])
 
     def _bare_manager(self):
         from agents.manager import AgentManager
@@ -1220,15 +1324,14 @@ class PluginRetiredTests(unittest.IsolatedAsyncioTestCase):
         manager._agent_locks = {}
         return manager
 
-    async def test_save_plugins_filters_the_retired_google_plugin(self):
-        # An agent saved before the retirement still has "google" in its
-        # plugin list; saving again must drop it instead of bricking the
-        # agent's next run with an unknown-plugin rejection.
+    async def test_save_plugins_keeps_the_google_plugin(self):
+        # "google" is a real plugin id again: saving an agent's selection
+        # keeps it alongside web/github instead of dropping it.
         from unittest.mock import patch as _patch
 
         manager = self._bare_manager()
         project = object.__new__(type("P", (), {}))
-        responses = {"plugins": ["google"], "events": []}
+        responses = {"plugins": ["web"], "events": []}
 
         def _noop_lock(_agent_id):
             class _Lock:
@@ -1247,10 +1350,10 @@ class PluginRetiredTests(unittest.IsolatedAsyncioTestCase):
             _patch.object(manager, "_save_state", AsyncMock()),
         ):
             result = await manager.save_plugins(
-                "agent-1", EMAIL, ["web", "google"]
+                "agent-1", EMAIL, ["web", "google", "nope"]
             )
-        self.assertEqual(result, {"plugins": ["web"]})
-        self.assertEqual(responses["plugins"], ["web"])
+        self.assertEqual(result, {"plugins": ["google", "web"]})
+        self.assertEqual(responses["plugins"], ["google", "web"])
 
     async def test_save_plugins_still_rejects_non_lists(self):
         manager = self._bare_manager()

@@ -3789,11 +3789,13 @@
         }
 
         // --- Google apps lane (Browser tab) -----------------------------------
-        // The Gmail / Tasks / Calendar capability lives ONLY here — the
-        // main chat and the coding agent no longer carry those tools. The
-        // dropdown's use cases drop ready prompts into the composer, and
-        // every run goes through the Gmail MCP tools on the connected
-        // Google account (never by signing into Gmail in the browser).
+        // The guided Gmail / Tasks / Calendar lane: the dropdown's use
+        // cases drop ready prompts into the composer, and every run goes
+        // through the Gmail MCP tools on the connected Google account
+        // (never by signing into Gmail in the browser). The same Google
+        // tools also reach the coding agent itself through its Google
+        // plugin (+ plugin menu), so the agent tab carries every
+        // capability too.
 
         const GOOGLE_USE_CASES = [
             {group: "Gmail", value: "gmail_search", label: "Search my inbox", template: "Search my Gmail for: "},

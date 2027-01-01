@@ -209,11 +209,11 @@ class AgentLoopGuardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_effort_low_budget_is_enforced(self):
         # A model that never stops calling tools must end with a forced
-        # final answer instead of spinning forever (low effort = 8 rounds).
-        # Each query differs so every round counts as progress and the
-        # no-progress guard stays out of the way.
+        # final answer instead of spinning forever (low effort = 12
+        # rounds). Each query differs so every round counts as progress
+        # and the no-progress guard stays out of the way.
         responses = []
-        for index in range(8):
+        for index in range(12):
             responses.append(stream_for(call=tool_call(
                 "search_files", f'{{"query":"different thing {index}"}}',
                 f"call-{index}",
@@ -235,10 +235,10 @@ class AgentLoopGuardTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(output, "Stopped by the budget.")
-        # Rounds 1-8 ran the tool, round 9 was forced with tools disabled.
-        self.assertEqual(len(completions.requests), 9)
+        # Rounds 1-12 ran the tool, round 13 was forced with tools disabled.
+        self.assertEqual(len(completions.requests), 13)
         self.assertEqual(completions.requests[-1]["tool_choice"], "none")
-        self.assertEqual(len(executed), 8)
+        self.assertEqual(len(executed), 12)
 
     async def test_unverified_edits_get_one_rejected_answer(self):
         completions = ScriptedCompletions([

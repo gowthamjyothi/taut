@@ -373,7 +373,7 @@ def register_file_tools(
     async def run_check(
         check: Literal["python-compile", "python-unittest", "pytest"],
         target: str = ".",
-        timeout_seconds: int = 120,
+        timeout_seconds: int = 180,
     ) -> dict[str, object]:
         """Run python-compile, python-unittest, or pytest inside this local workspace."""
 

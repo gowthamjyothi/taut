@@ -26,6 +26,7 @@ from openai import APIError
 from mcp.shared.exceptions import McpError
 
 from agents import ask_user as ask_user_registry
+from agents import login_context
 from agents.context import (
     AGENT_CONTEXT_WINDOW_TOKENS,
     MAX_TOOL_OUTPUT_CHARS,
@@ -65,8 +66,11 @@ VALID_TASK_STATUSES = {
 # the context overflowed or the user pressed Stop. These caps keep every
 # run bounded: past its budget (or after several rounds with no new
 # information) the model gets one forced final-answer round with tools
-# disabled.
-AGENT_ROUND_BUDGETS = {"low": 8, "medium": 20, "high": 40}
+# disabled. Budgets are sized in wall-clock time: a round averages a
+# few seconds (model call plus tool run), so LOW stays under a minute,
+# and the default MEDIUM keeps a healthy task working for about two
+# to three minutes; HIGH covers slower browser-heavy work beyond that.
+AGENT_ROUND_BUDGETS = {"low": 12, "medium": 36, "high": 60}
 AGENT_MAX_NO_PROGRESS_ROUNDS = 3
 AGENT_MAX_CONSECUTIVE_TOOL_FAILURES = 5
 AGENT_MIN_CHECKPOINT_INTERVAL_SECONDS = 20.0
@@ -84,6 +88,10 @@ AGENT_MUTATING_TOOLS = {
 # Idempotent inspection tools: a round that emits several of them runs
 # them concurrently instead of one at a time. Mutating tools (and anything
 # not listed here, such as browser or plugin tools) keep strict order.
+# The read-only Google tools join the batch: a round that searches Gmail
+# and lists the calendar at once runs both calls together, while the
+# mutating ones (gmail_send, tasks_create, calendar_create_event, ...) run
+# strictly ordered by not being listed here.
 AGENT_READ_ONLY_TOOLS = {
     "read_file",
     "read_selected",
@@ -92,6 +100,10 @@ AGENT_READ_ONLY_TOOLS = {
     "report_progress",
     "github_status",
     "run_check",
+    "gmail_search",
+    "gmail_read",
+    "tasks_list",
+    "calendar_list_events",
 }
 
 # Plugin ids the agent window can enable per agent; they gate which optional
@@ -827,6 +839,55 @@ class AgentManager:
             )
         }
 
+    def _google_connection_env(self, email: str | None, enabled: bool) -> dict[str, str]:
+        """TAUT_GOOGLE_* env vars for the MCP subprocess, or {} when this
+        run must not carry the Google connection.
+
+        The Google plugin is per agent, but the account it unlocks is the
+        signed-in user's stored connection (taut_google_accounts) — the
+        same row the chat's Google lane uses. All four gates must pass:
+        the plugin is enabled, this login may use the stored connection
+        (a Google sign-in inside a request; a provider-less background
+        run falls back to the stored consent), the app has a Google
+        OAuth client configured, and the account actually has a refresh
+        token. Any failure returns an empty env, and the MCP server then
+        registers no Google tools for the run.
+        """
+        if not enabled or not email:
+            return {}
+        if not login_context.google_connection_allowed():
+            return {}
+        client_id = (os.getenv("google_client_id") or "").strip()
+        client_secret = (os.getenv("google_client_secret") or "").strip()
+        if not client_id or not client_secret:
+            return {}
+        try:
+            result = (
+                self.db.table("taut_google_accounts")
+                .select("refresh_token")
+                .eq("email", email)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            # The table (or database) may be unavailable; the Google
+            # tools simply stay out of this run.
+            return {}
+        rows = getattr(result, "data", None) or []
+        refresh_token = (
+            rows[0].get("refresh_token")
+            if rows and isinstance(rows[0], dict)
+            else None
+        )
+        if not refresh_token:
+            return {}
+        return {
+            "TAUT_GOOGLE_CLIENT_ID": client_id,
+            "TAUT_GOOGLE_CLIENT_SECRET": client_secret,
+            "TAUT_GOOGLE_REFRESH_TOKEN": refresh_token,
+            "TAUT_GOOGLE_ACCOUNT_EMAIL": email,
+        }
+
     @asynccontextmanager
     async def _mcp_session(
         self,
@@ -842,12 +903,17 @@ class AgentManager:
             await self._restore_local_workspace(agent_id, responses)
         github_connection = self._github_connection(responses)
         web_enabled = "web" in self._agent_plugins(responses)
-        # The Google tools (Gmail, Tasks, Calendar) do not run inside
-        # the coding agent's MCP subprocess: the google plugin is
-        # retired. They run in the main chat as normal chat tools
-        # (app.server._chat_stream) and in the agent window's Browser-tab
-        # lane (run_agent_google_agent), so no TAUT_GOOGLE_* env is handed
-        # to this subprocess.
+        # The Google tools (Gmail, Tasks, Calendar) run inside the coding
+        # agent's MCP subprocess when the agent has the google plugin
+        # enabled and the signed-in user may use the stored Google
+        # connection (a Google sign-in, or a request-free background
+        # run). The same tools also serve the main chat and the agent
+        # window's Browser-tab lane; the browser agent itself filters
+        # its tool list down to browser_* tools, so the extra
+        # registrations never reach the QA model.
+        google_env = self._google_connection_env(
+            email, "google" in self._agent_plugins(responses)
+        )
         server_params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "taut_mcp.server.server"],
@@ -865,6 +931,7 @@ class AgentManager:
                 # gets the full browser tool set (preview QA plus internet
                 # browsing, search, and Gmail) on this same browser.
                 **browser_service.connection_env(),
+                **google_env,
                 **(
                     {
                         "TAUT_GITHUB_REPO": github_connection["repo"],
@@ -1297,6 +1364,24 @@ class AgentManager:
                 "branch moved after the last pull, github_push fails; run "
                 "github_pull first."
             )
+        # The live tool list decides the guidance below: the Google tools
+        # register per run (google plugin plus a usable stored connection),
+        # not from the stored plugin selection alone.
+        available_tool_names = {tool.name for tool in tools}
+        run_check_available = "run_check" in available_tool_names
+        google_guidance = ""
+        if "gmail_search" in available_tool_names:
+            google_guidance = (
+                " Google plugin: this run has the connected Google account's "
+                "Gmail, Tasks, and Calendar tools — gmail_search, gmail_read, "
+                "gmail_send, gmail_reply, tasks_list, tasks_create, "
+                "tasks_complete, calendar_list_events, and calendar_create_event. "
+                "Use them whenever the request touches email, tasks, or the "
+                "calendar: search and read before writing, send or reply mail "
+                "only when the user clearly asked for it, and base every "
+                "statement about a message or event on what a tool returned, "
+                "never on a guess."
+            )
         # --- Loop-guard state --------------------------------------------
         # The effort level maps to a real round budget (the prompt used to
         # say "There is no tool-call ceiling" — now there is one), identical
@@ -1310,8 +1395,6 @@ class AgentManager:
         verification_nudge_sent = False
         workspace_version = 0
         seen_calls: dict[str, dict] = {}
-        available_tool_names = {tool.name for tool in tools}
-        run_check_available = "run_check" in available_tool_names
         checkpointed_this_task = False
         last_checkpoint_time = time.monotonic()
         openai_tools = [
@@ -1367,6 +1450,7 @@ class AgentManager:
                     "When browser checking is requested, use the browser tools and keep "
                     "fixes narrowly scoped. Finish with a concise, evidence-based summary."
                     f"{github_guidance}"
+                    f"{google_guidance}"
                 ),
             },
             {
@@ -2031,9 +2115,8 @@ class AgentManager:
         """Store the plugin selection for this agent and report it back.
 
         Plugin ids outside the catalog are dropped silently: retired
-        plugins (google moved to the Browser tab's Google apps lane)
-        stay saved on old agents, and those stale selections must not
-        brick the agent's next run.
+        or renamed plugins stay saved on old agents, and those stale
+        selections must not brick the agent's next run.
         """
         if not isinstance(plugins, list) or not all(
             isinstance(plugin_id, str) for plugin_id in plugins

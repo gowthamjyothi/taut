@@ -122,7 +122,18 @@ to the bulk sync on older backends, and the send, plan, and run-task
 requests also accept a `plugins` array that is saved before the run starts).
 Enabled plugins gate the optional MCP tools registered for the run — for
 example the web plugin must be enabled for the agent to get `web_search` and
-`web_read`; file tools are always available. `GET /api/agents/{agent_id}/state`
+`web_read`; file tools are always available. The **Google Apps plugin**
+(Gmail, Tasks, Calendar) is back in the picker too, so the agent tab carries
+every app capability: files, the shared Chromium browser, GitHub, live web,
+and the connected Google account. The Google tools register only when the
+plugin is enabled **and** the signed-in user may use the stored Google
+connection — the same rule as the chat's Google lane (inside a request only
+a Google sign-in reaches it; a GitHub login with the same email gets
+nothing, and a run with no request falls back to the stored per-account
+consent). Its tools are the same nine MCP tools (`gmail_search`,
+`gmail_read`, `gmail_send`, `gmail_reply`, `tasks_list`, `tasks_create`,
+`tasks_complete`, `calendar_list_events`, `calendar_create_event`),
+including the HTML mail and inline-image options. `GET /api/agents/{agent_id}/state`
 reports the enabled plugins so a reload or another device restores the picker.
 The GitHub plugin panel offers
 **Sign in with the EntropyApp-agent GitHub App**, which runs the GitHub App
@@ -226,6 +237,16 @@ repository to delete it.
 Agent runs use **MED** reasoning by default. The selected effort is passed to both
 planning and implementation, whose system instructions require completing the
 requested work and reporting only verified results.
+
+The executor's tool loop is bounded by effort-scaled round budgets
+(`AGENT_ROUND_BUDGETS`: low 12, medium 36, high 60 tool rounds). A round
+averages a few seconds — one model call plus its tool runs — so the default
+medium effort keeps a healthy task working for about **two to three
+minutes** before the forced final-answer round, and single tool runs got
+the same range: `run_check` now defaults to the full 180-second allowance
+(previously 120s), so a slow pytest or unittest run is no longer cut off
+at two minutes. The no-progress and consecutive-failure guards still stop a
+spinning model regardless of the budget.
 
 Each agent's working files are restored from its private Supabase Storage
 checkpoint into `backend/workspaces/<agent_id>/`. MCP file operations use only

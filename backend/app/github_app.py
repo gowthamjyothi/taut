@@ -219,9 +219,12 @@ def authorize_url(state: str, redirect_uri: str | None = None) -> str:
 def plugin_catalog() -> list[dict]:
     """Plugins advertised to the agent window "+ plugin" picker.
 
-    The Google (Gmail, Tasks, Calendar) plugin is retired: those tools
-    now live only in the Browser tab's Google apps lane, not in the
-    coding agent — so no google entry is advertised here anymore.
+    Every app capability is available to the coding agent as a plugin:
+    GitHub, live web, and Google (Gmail, Tasks, Calendar) on the
+    connected Google account — plus the always-on file tools and the
+    shared Chromium browser. The Google plugin reuses the same stored
+    connection and the same sign-in rule as the chat's Google lane (a
+    GitHub login never reaches it), so no separate authorize flow.
     """
     return [
         {
@@ -253,6 +256,32 @@ def plugin_catalog() -> list[dict]:
                 "kind": "none",
             },
             "tools": ["web_search", "web_read"],
+        },
+        {
+            "id": "google",
+            "name": "Google Apps (Gmail, Tasks, Calendar)",
+            "provider": "Google",
+            "description": (
+                "Work with the connected Google account: search, read, send, "
+                "and reply to Gmail (plain text or HTML with inline "
+                "pictures), manage Google Tasks, and read or create Google "
+                "Calendar events. Uses the Google sign-in's stored "
+                "connection — sign in with Google to enable it."
+            ),
+            "auth": {
+                "kind": "none",
+            },
+            "tools": [
+                "gmail_search",
+                "gmail_read",
+                "gmail_send",
+                "gmail_reply",
+                "tasks_list",
+                "tasks_create",
+                "tasks_complete",
+                "calendar_list_events",
+                "calendar_create_event",
+            ],
         },
     ]
 
