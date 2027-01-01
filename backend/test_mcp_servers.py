@@ -428,6 +428,42 @@ class ChatMcpFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deltas, "The answer is 42.")
         self.assertEqual(events[-1]["type"], "complete")
 
+    async def test_same_slug_servers_keep_all_tools(self):
+        # Two servers whose names slug identically must not silently
+        # drop the second one's tools: the collision takes the next
+        # free name variant instead.
+        server_module._MCP_MEMORY[EMAIL] = [
+            {"name": "image gen", "url": SERVER_URL},
+            {"name": "image_gen", "url": "https://other.example/mcp"},
+        ]
+        llm = FakeChatLLM([FakeStream([_content_chunk("Both ready.")])])
+        table = FakeChatTable()
+        catalog = [{
+            "name": "create",
+            "description": "Make a picture.",
+            "inputSchema": {"type": "object"},
+        }]
+
+        async def listing(url, force=False, auth=None):
+            return catalog
+
+        req = ChatRequest(chat_id=CHAT_ID, user_prompt="hi", effort="low")
+        request = _fake_request({"email": EMAIL, "provider": "github"})
+        with (
+            patch.object(server_module, "llm", llm),
+            patch.object(server_module, "sup", _fake_sup(
+                ("taut_chats", table)
+            )),
+            patch.object(mcp_client, "list_tools", listing),
+        ):
+            response = await server_module.get_response(req, request)
+            body = "".join([part async for part in response.body_iterator])
+        offered = {tool["function"]["name"] for tool in llm.requests[0]["tools"]}
+        self.assertIn("mcp__image_gen__create", offered)
+        # The colliding tool takes the next free variant instead of
+        # being silently dropped.
+        self.assertIn("mcp__image_gen__create_2", offered)
+
     async def test_unreachable_server_skips_without_failing_the_chat(self):
         server_module._MCP_MEMORY[EMAIL] = [{"name": "probe", "url": SERVER_URL}]
         llm = FakeChatLLM([FakeStream([_content_chunk("Fine.")])])

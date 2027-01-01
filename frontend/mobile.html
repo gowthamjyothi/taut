@@ -210,6 +210,7 @@ a { color: var(--accent); text-decoration: none; }
 .tool-card .t-name { font-weight: 600; font-size: 13px; }
 .tool-card .t-args { color: var(--dim); font-size: 12px; margin-top: 4px; word-break: break-word; }
 .tool-card .t-result { color: #b9b9c2; font-size: 12.5px; margin-top: 6px; word-break: break-word; }
+.tool-card .t-result a, .tool-card .t-source { display: block; margin-top: 4px; font-size: 12.5px; color: var(--accent); word-break: break-all; }
 .tool-card a { display: inline-block; margin-top: 6px; font-size: 12.5px; }
 .tool-card .t-images { display: flex; gap: 8px; overflow-x: auto; margin-top: 8px; padding-bottom: 4px; }
 .tool-card .t-images img { height: 110px; border-radius: 10px; border: 1px solid var(--line); flex: none; cursor: zoom-in; }
@@ -1183,6 +1184,12 @@ function stripForSpeech(text) {
 }
 function speakReply(text) {
   if (!settings.speakReplies) return;
+  // Insurance: an object here would be spoken as "[object Object]" —
+  // unwrap the common shape or skip speaking entirely.
+  if (text && typeof text === "object") {
+    text = typeof text.content === "string" ? text.content : "";
+  }
+  if (typeof text !== "string" || !text) return;
   const spoken = stripForSpeech(text).slice(0, 800);
   if (!spoken) return;
   // The hands-free loop speaks through Deepgram's voice (the same one
@@ -1206,6 +1213,96 @@ function prettyToolName(name) {
     .replace(/_/g, " ")
     .replace(/\b\w/g, c => c.toUpperCase());
 }
+/* Args and results arrive as objects (the same card data the desktop
+   renders with its specific cards): summarize them for the mobile
+   card instead of stringifying ("[object Object]"). */
+function summarizeCardValue(value, cap) {
+  cap = cap || 140;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value.length > cap ? value.slice(0, cap - 1) + "…" : value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value.slice(0, 4).map(item => summarizeCardValue(item, 60)).filter(Boolean).join(", ");
+  }
+  if (typeof value === "object") {
+    return Object.entries(value)
+      .slice(0, 4)
+      .map(([k, v]) => k + ": " + summarizeCardValue(v, 60))
+      .join(" · ");
+  }
+  return String(value);
+}
+function renderCardArgs(entry) {
+  const args = entry.args;
+  if (typeof args === "string") return args;
+  if (args && typeof args === "object") {
+    const parts = Object.entries(args)
+      .filter(([, v]) => v !== "" && v !== null && v !== undefined)
+      .slice(0, 3)
+      .map(([k, v]) => summarizeCardValue(v, 90));
+    return parts.join(" · ");
+  }
+  return "";
+}
+function renderCardResult(entry, fileHref) {
+  const result = entry.result;
+  if (!result) return null;
+  const wrap = el("div", "t-result");
+  if (typeof result === "string") {
+    wrap.textContent = result;
+    return wrap;
+  }
+  if (typeof result === "object") {
+    // Web search: stacked source links.
+    if (Array.isArray(result.sources) && result.sources.length) {
+      result.sources.slice(0, 4).forEach(source => {
+        if (!source || typeof source !== "object") return;
+        const a = document.createElement("a");
+        a.href = String(source.url || "");
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = "🔗 " + (source.title || source.url || "source");
+        a.className = "t-source";
+        wrap.append(a);
+      });
+      return wrap;
+    }
+    // File tools: the path plus a download link.
+    if (typeof result.path === "string" && result.path) {
+      wrap.textContent = result.path;
+      if (fileHref && entry.status !== "error") {
+        const a = document.createElement("a");
+        a.href = fileHref(result.path);
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = "Download " + result.path.split("/").pop();
+        wrap.append(a);
+      }
+      return wrap;
+    }
+    // Gmail: sent confirmation.
+    if (result.sent) {
+      wrap.textContent = "✓ Sent" + (result.to ? " to " + result.to : "") +
+        (result.subject ? " — “" + result.subject + "”" : "");
+      return wrap;
+    }
+    // A link result (web_read, browser_navigate, ...).
+    if (typeof result.url === "string" && result.url) {
+      const a = document.createElement("a");
+      a.href = result.url;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = result.title || result.url;
+      wrap.append(a);
+      return wrap;
+    }
+    // Anything else: readable key · value lines, never "[object Object]".
+    wrap.textContent = summarizeCardValue(result, 220);
+    return wrap;
+  }
+  wrap.textContent = String(result);
+  return wrap;
+}
 function buildToolCard(entry, fileHref) {
   const card = el("div", "tool-card" + (entry.status === "error" ? " error" : entry.status === "completed" ? " completed" : ""));
   if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
@@ -1213,9 +1310,10 @@ function buildToolCard(entry, fileHref) {
   head.append(el("span", "t-dot"));
   head.append(el("span", "t-name", prettyToolName(entry.name)));
   card.append(head);
-  const argsLine = entry.args || entry.target || "";
+  const argsLine = renderCardArgs(entry) || (typeof entry.target === "string" ? entry.target : "");
   if (argsLine) card.append(el("div", "t-args", argsLine));
-  if (entry.result) card.append(el("div", "t-result", entry.result));
+  const resultEl = renderCardResult(entry, fileHref);
+  if (resultEl) card.append(resultEl);
   // Generated pictures the tool returned (an MCP image tool, for
   // example) render right in the card — both live and on reload.
   const images = Array.isArray(entry.images)
@@ -1232,18 +1330,6 @@ function buildToolCard(entry, fileHref) {
       strip.append(img);
     });
     card.append(strip);
-  }
-  // File tools: offer the built file as a download when the result names one.
-  if (fileHref && /file/i.test(String(entry.name)) && entry.status !== "error") {
-    const match = String(entry.result || "").match(/[\w./-]+\.\w{1,6}/);
-    if (match) {
-      const a = document.createElement("a");
-      a.href = fileHref(match[0]);
-      a.textContent = "Download " + match[0].split("/").pop();
-      a.target = "_blank";
-      a.rel = "noopener";
-      card.append(a);
-    }
   }
   return card;
 }

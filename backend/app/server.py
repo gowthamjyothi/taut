@@ -57,6 +57,7 @@ from agents import ask_user as ask_user_registry
 from agents import mcp_client
 from agents.tool_display import (
     extract_tool_images,
+    result_for_model,
     summarize_tool_args,
     summarize_tool_result,
 )
@@ -1671,7 +1672,22 @@ async def _chat_stream(
             if chat_name in mcp_tool_map or chat_name in {
                 tool["function"]["name"] for tool in tools
             }:
-                continue
+                # Two servers can slug to the same prefix (or a tool
+                # name repeats): instead of silently dropping the tool,
+                # take the next free variant so every tool stays usable.
+                base = chat_name
+                for suffix in range(2, 10):
+                    candidate = f"{base[:64 - len(str(suffix))]}_{suffix}"
+                    if (
+                        candidate not in mcp_tool_map
+                        and candidate not in {
+                            tool["function"]["name"] for tool in tools
+                        }
+                    ):
+                        chat_name = candidate
+                        break
+                else:
+                    continue
             mcp_tool_map[chat_name] = {
                 "url": server["url"],
                 "tool": mcp_tool["name"],
@@ -1898,10 +1914,21 @@ async def _chat_stream(
                             )
                     except Exception as exc:
                         result = {"error": str(exc) or "The tool failed"}
+                    # Generated pictures (an MCP image tool, for example)
+                    # are extracted before anything else: the event and
+                    # the saved history carry them, the model does not.
+                    tool_images = extract_tool_images(result)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": json.dumps(result, ensure_ascii=False)[:8000],
+                        # The model never sees the image payloads (a
+                        # generated picture is megabytes of base64 that
+                        # would only blow the size cap and corrupt the
+                        # run) — it gets a note that they exist.
+                        "content": json.dumps(
+                            result_for_model(result, tool_images or []),
+                            ensure_ascii=False,
+                        )[:8000],
                     })
                     failed = isinstance(result, dict) and "error" in result
                     detail = (
@@ -1918,7 +1945,6 @@ async def _chat_stream(
                         finished["result"] = detail
                     # Generated pictures (an MCP image tool, for example)
                     # render right in the chat card.
-                    tool_images = extract_tool_images(result)
                     if tool_images:
                         finished["images"] = tool_images
                     yield f"data: {json.dumps(finished, ensure_ascii=False)}\n\n"

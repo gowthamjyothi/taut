@@ -2,6 +2,7 @@
 generated-image pipeline, and the mobile page's Home + voice wiring —
 the additions that must not disturb the rest of the app."""
 
+import json
 import os
 import sys
 import unittest
@@ -9,7 +10,11 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from agents.tool_display import extract_tool_images, images_from_mcp_content
+from agents.tool_display import (
+    extract_tool_images,
+    images_from_mcp_content,
+    result_for_model,
+)
 
 
 def _fake_request(session=None):
@@ -79,6 +84,51 @@ class ExtractToolImagesTests(unittest.TestCase):
         huge = {"images": [{"data": "a" * 4_000_000}]}
         self.assertEqual(extract_tool_images(huge), [])
 
+    def test_openai_style_b64_json(self):
+        # The images-API shape: {"data": [{"b64_json": "..."}]}
+        self.assertEqual(
+            extract_tool_images(
+                {"structured": {"data": [{"b64_json": "QUJD", "revised_prompt": "a cat"}]}}
+            ),
+            ["data:image/png;base64,QUJD"],
+        )
+
+    def test_image_urls_without_an_image_key(self):
+        # {"data": [{"url": ".../cat.png"}]} — no image-ish parent key,
+        # but the URL path is a picture file.
+        self.assertEqual(
+            extract_tool_images(
+                {"structured": {"data": [{"url": "https://x.com/cat.png"}]}}
+            ),
+            ["https://x.com/cat.png"],
+        )
+
+    def test_markdown_and_bare_image_links_in_text(self):
+        self.assertEqual(
+            extract_tool_images({"text": "Here: ![cat](https://x.com/cat.jpg) and https://cdn.x.io/a.webp too"}),
+            ["https://x.com/cat.jpg", "https://cdn.x.io/a.webp"],
+        )
+
+    def test_nested_data_url(self):
+        self.assertEqual(
+            extract_tool_images(
+                {"structured": {"result": {"output": {"image_url": "https://x.com/1.png"}}}}
+            ),
+            ["https://x.com/1.png"],
+        )
+
+    def test_web_search_results_are_not_images(self):
+        # The sources card's URLs are articles, not pictures.
+        self.assertEqual(
+            extract_tool_images({
+                "structured": {
+                    "query": "cats",
+                    "results": [{"url": "https://news.x/article", "title": "t"}],
+                }
+            }),
+            [],
+        )
+
     def test_duplicates_are_removed(self):
         self.assertEqual(
             extract_tool_images({
@@ -89,6 +139,35 @@ class ExtractToolImagesTests(unittest.TestCase):
             }),
             ["https://x.com/1.png"],
         )
+
+
+class ModelViewTests(unittest.TestCase):
+    """The LLM's copy of a tool result carries no image payloads."""
+
+    def test_images_are_replaced_with_a_note(self):
+        result = {
+            "text": "done",
+            "structured": {"ok": True},
+            "images": [{"data": "QUJD", "mimeType": "image/png"}],
+        }
+        images = extract_tool_images(result)
+        model_view = result_for_model(result, images)
+        self.assertNotIn("images", model_view)
+        self.assertNotIn("QUJD", json.dumps(model_view))
+        self.assertIn("shown to the user", model_view["images_generated"])
+        # The original result keeps its payload for the event stream.
+        self.assertEqual(result["images"][0]["data"], "QUJD")
+
+    def test_huge_embedded_base64_is_collapsed(self):
+        result = {"text": "ok", "structured": {"data": [{"b64_json": "A" * 20000}]}}
+        model_view = result_for_model(result, extract_tool_images(result))
+        dumped = json.dumps(model_view)
+        self.assertLess(len(dumped), 2000)
+        self.assertIn("base64 image data omitted", dumped)
+
+    def test_results_without_images_pass_through(self):
+        result = {"text": "42", "structured": {"result": 42}}
+        self.assertEqual(result_for_model(result, []), result)
 
 
 class VoiceConfigRouteTests(unittest.TestCase):

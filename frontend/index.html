@@ -4653,12 +4653,82 @@
         // tool runs its animated pipeline plays; the finished activity
         // swaps in the tool's own card, or the done pipeline itself for
         // tools that have none (inbox searches, calendar listings).
+        function buildMcpToolCard(entry, context = {})
+        {
+            // A connected MCP server's tool: a generic card with the
+            // readable args/result and any generated pictures.
+            const card = document.createElement("div");
+            card.className = "tool-card mcp-tool-card";
+            const head = document.createElement("div");
+            head.className = "tool-card-head";
+            const dot = document.createElement("span");
+            dot.className = "tool-dot";
+            head.append(dot);
+            const label = document.createElement("span");
+            label.className = "tool-name";
+            label.textContent = String(entry.name)
+                .replace(/^mcp__/, "")
+                .replace(/__/g, " · ")
+                .replace(/_/g, " ");
+            head.append(label);
+            card.append(head);
+            const args = entry.args;
+            if (typeof args === "string" && args) {
+                const line = document.createElement("div");
+                line.className = "tool-args";
+                line.textContent = args;
+                card.append(line);
+            } else if (args && typeof args === "object") {
+                const line = document.createElement("div");
+                line.className = "tool-args";
+                line.textContent = Object.entries(args)
+                    .filter(([, v]) => v !== "" && v !== null && v !== undefined)
+                    .slice(0, 3)
+                    .map(([k, v]) => String(v).slice(0, 80))
+                    .join(" · ");
+                card.append(line);
+            }
+            const result = entry.result;
+            if (result) {
+                const line = document.createElement("div");
+                line.className = "tool-result";
+                line.textContent = typeof result === "string"
+                    ? result
+                    : Object.entries(result).slice(0, 4).map(
+                        ([k, v]) => k + ": " + (typeof v === "string" ? v.slice(0, 80) : JSON.stringify(v).slice(0, 80))
+                    ).join(" · ");
+                card.append(line);
+            }
+            const images = Array.isArray(entry.images)
+                ? entry.images.filter(src => typeof src === "string")
+                : [];
+            if (images.length) {
+                const strip = document.createElement("div");
+                strip.className = "tool-images";
+                images.forEach(src => {
+                    const img = document.createElement("img");
+                    img.src = src;
+                    img.alt = "Generated image";
+                    img.loading = "lazy";
+                    img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
+                    strip.append(img);
+                });
+                card.append(strip);
+            }
+            return card;
+        }
+
         function buildToolCard(entry, context = {}, keepIndex = 0)
         {
             if (!entry || typeof entry.name !== "string") return null;
             const kind = TOOL_CARD_KINDS[entry.name];
             const flow = TOOL_FLOWS[entry.name];
-            if (!kind && !flow) return null;
+            if (!kind && !flow) {
+                // MCP tools (mcp__server__tool) get the generic card.
+                return String(entry.name).startsWith("mcp__")
+                    ? buildMcpToolCard(entry, context)
+                    : null;
+            }
             if (flow && entry.status === "running") return buildFlowCard(entry);
             if (kind === "sources") return buildSourcesCard(entry, keepIndex);
             if (kind === "mail") return buildMailCard(entry);

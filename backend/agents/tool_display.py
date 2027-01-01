@@ -172,20 +172,27 @@ def _search_result(result: dict) -> dict | None:
 
 # --- Generated images from tool results ---------------------------------
 #
-# MCP servers can answer a tool call with generated pictures: either as
-# MCP image content items (base64 + mimeType, collected by
-# mcp_client.call_tool into result["images"]) or as URLs inside the
-# structured payload (image_url, images, art, ...). These surface the
-# pictures in the chat tool cards and the Files tab instead of losing
-# them inside a truncated text summary.
+# MCP servers can answer a tool call with generated pictures in several
+# shapes: MCP image content items (base64 + mimeType, collected by
+# mcp_client.call_tool into result["images"]), URLs or base64 blobs in
+# the structured payload (image_url, images, b64_json, ...), or image
+# links inside the text (markdown). These surface the pictures in the
+# chat tool cards and the Files tab instead of losing them inside a
+# truncated text summary.
 
 MAX_TOOL_IMAGES = 4
-MAX_IMAGE_BASE64_CHARS = 3_000_000  # ~2.2 MB binary per picture
+MAX_IMAGE_BASE64_CHARS = 2_000_000  # ~1.5 MB binary per picture
+MAX_SCAN_DEPTH = 4
 
 _IMAGE_URL_KEY_RE = re.compile(
-    r"^(image|images?_?url|art|art_url|picture|photo|illustration|thumbnail)s?$",
+    r"(image|images?_?url|art|picture|photo|illustration|thumbnail|"
+    r"b64_json|b64|base64|image_b64)",
     re.IGNORECASE,
 )
+_IMAGE_EXTENSION_RE = re.compile(
+    r"\.(png|jpe?g|webp|gif|svg|bmp|avif)([?#].*)?$", re.IGNORECASE
+)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((https?://[^)\s]+)\)")
 
 
 def _valid_image_url(url: str) -> bool:
@@ -207,6 +214,93 @@ def _image_from_value(value) -> str | None:
             if isinstance(url, str) and _valid_image_url(url):
                 return url.strip()
     return None
+
+
+def _images_from_structured(node, depth: int = 0) -> list[str]:
+    """Image sources anywhere inside a structured payload (bounded
+    depth): URL lists under image-ish keys, base64 blobs (b64_json,
+    b64, base64, image_base64) become data URLs."""
+    found: list[str] = []
+    if depth > MAX_SCAN_DEPTH:
+        return found
+    if isinstance(node, dict):
+        for key, value in node.items():
+            key_str = str(key)
+            if _IMAGE_URL_KEY_RE.search(key_str):
+                if isinstance(value, list):
+                    for item in value:
+                        src = _image_from_value(item)
+                        if src:
+                            found.append(src)
+                        elif isinstance(item, dict):
+                            # e.g. {"b64_json": "..."} (OpenAI-images shape)
+                            blob = _b64_from_dict(item)
+                            if blob:
+                                found.append(blob)
+                else:
+                    src = _image_from_value(value)
+                    if src:
+                        found.append(src)
+                    elif isinstance(value, dict):
+                        blob = _b64_from_dict(value)
+                        if blob:
+                            found.append(blob)
+                    elif (
+                        isinstance(value, str)
+                        and re.search(r"b64|base64", key_str, re.IGNORECASE)
+                        and value.strip()
+                        and len(value) <= MAX_IMAGE_BASE64_CHARS
+                    ):
+                        # The base64 itself as the value: {"b64_json": "..."}
+                        found.append(
+                            f"data:image/png;base64,{value.strip()}"
+                        )
+            elif isinstance(value, str):
+                # Unambiguous under any key: a data: image URL, or a
+                # link whose path is a picture file ({"data": [{"url":
+                # ".../cat.png"}]} has no image-ish parent key).
+                stripped = value.strip()
+                if (
+                    stripped.startswith("data:image/")
+                    and len(stripped) <= MAX_URL_CHARS
+                ):
+                    found.append(stripped)
+                elif (
+                    _valid_image_url(stripped)
+                    and _IMAGE_EXTENSION_RE.search(stripped)
+                ):
+                    found.append(stripped)
+            elif isinstance(value, (dict, list)):
+                found.extend(_images_from_structured(value, depth + 1))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(_images_from_structured(item, depth + 1))
+    return found
+
+
+def _b64_from_dict(value: dict) -> str | None:
+    """A data URL from a dict carrying base64 image data."""
+    for key in ("b64_json", "b64", "base64", "image_base64"):
+        blob = value.get(key)
+        if isinstance(blob, str) and blob.strip() and len(blob) <= MAX_IMAGE_BASE64_CHARS:
+            mime = str(value.get("mimeType") or value.get("mime_type") or "image/png")
+            return f"data:{mime};base64,{blob.strip()}"
+    return None
+
+
+def _images_from_text(text: str) -> list[str]:
+    """Image links inside a tool's text output: markdown images and
+    bare URLs pointing at picture files."""
+    found: list[str] = []
+    for match in _MD_IMAGE_RE.finditer(text or ""):
+        url = match.group(1)
+        if _valid_image_url(url):
+            found.append(url)
+    for match in re.finditer(r"https?://[^\s)\"'<>]+", text or ""):
+        url = match.group(0).rstrip(".,;:!?")
+        if _valid_image_url(url) and _IMAGE_EXTENSION_RE.search(url):
+            found.append(url)
+    return found
 
 
 def images_from_mcp_content(content_items) -> list[dict[str, str]]:
@@ -252,21 +346,15 @@ def extract_tool_images(result) -> list[str]:
         mime = str(image.get("mimeType") or "image/png")
         sources.append(f"data:{mime};base64,{data}")
 
-    # URLs inside the structured payload.
+    # URLs / base64 blobs anywhere in the structured payload.
     structured = result.get("structured")
-    if isinstance(structured, dict):
-        for key, value in structured.items():
-            if not _IMAGE_URL_KEY_RE.match(str(key)):
-                continue
-            if isinstance(value, list):
-                for item in value:
-                    src = _image_from_value(item)
-                    if src:
-                        sources.append(src)
-            else:
-                src = _image_from_value(value)
-                if src:
-                    sources.append(src)
+    if isinstance(structured, (dict, list)):
+        sources.extend(_images_from_structured(structured))
+
+    # Image links in the text output (markdown or bare picture URLs).
+    text = result.get("text")
+    if isinstance(text, str):
+        sources.extend(_images_from_text(text))
 
     seen: set[str] = set()
     unique: list[str] = []
@@ -277,3 +365,51 @@ def extract_tool_images(result) -> list[str]:
         if len(unique) >= MAX_TOOL_IMAGES:
             break
     return unique
+
+
+def result_for_model(result, images: list[str]) -> dict:
+    """The tool result the LLM should see: identical to ``result`` but
+    with the image payloads replaced by a short note.
+
+    A generated picture can be megabytes of base64 — sending it to the
+    model does nothing but blow the tool-message size cap and corrupt
+    the run (the model sees a truncated, unreadable JSON blob). The
+    model just needs to know the pictures exist and are shown to the
+    user; the event stream keeps the real sources for the UI.
+    """
+    if not isinstance(result, dict):
+        return result
+    trimmed = {
+        key: value for key, value in result.items() if key != "images"
+    }
+    if images:
+        trimmed["images_generated"] = (
+            f"{len(images)} image(s) were generated and are shown to the "
+            "user; describe them briefly if relevant, do not attempt to "
+            "include the image data."
+        )
+    # Any remaining oversized base64-ish string (embedded in structured
+    # output instead of an image field) is collapsed too.
+    if isinstance(trimmed.get("structured"), (dict, list)):
+        trimmed["structured"] = _collapse_large_blobs(trimmed["structured"])
+    return trimmed
+
+
+def _collapse_large_blobs(node, depth: int = 0):
+    """Recursively replace huge base64-looking strings with a marker."""
+    if depth > MAX_SCAN_DEPTH:
+        return node
+    if isinstance(node, dict):
+        return {
+            key: _collapse_large_blobs(value, depth + 1)
+            for key, value in node.items()
+        }
+    if isinstance(node, list):
+        return [_collapse_large_blobs(item, depth + 1) for item in node]
+    if (
+        isinstance(node, str)
+        and len(node) > 8000
+        and re.fullmatch(r"[A-Za-z0-9+/=\s]+", node[:8000]) is not None
+    ):
+        return f"[{len(node)} characters of base64 image data omitted]"
+    return node

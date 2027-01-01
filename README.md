@@ -666,3 +666,23 @@ collected (`mcp_client.call_tool`, `tool_display.extract_tool_images`)
 and ride the chat and agent `tool_activity` events — they render inline
 in the tool cards (live and on reload, capped at 4 pictures) and get a
 gallery in the Files tab of the chat or agent.
+
+### MCP tool cards, generated images, and what the model sees
+
+MCP tool calls render as cards in both UIs (the desktop's generic
+`mcp__server__tool` card joins the specific ones), with readable args
+and results — never a stringified object. Generated pictures are
+extracted from every common shape: MCP image content items (base64),
+`b64_json` / `b64` / `base64` fields in structured output, image URLs
+under image-ish keys or ending in a picture extension, and markdown or
+bare image links in the tool's text. They ride the `tool_activity`
+event (capped at 4 pictures) and render inline in the card plus the
+Files tab, live and on reload.
+
+The LLM never sees the payloads: `result_for_model` swaps them for a
+one-line note ("N image(s) were generated and are shown to the user")
+and collapses any oversized embedded base64 — a generated picture is
+megabytes, which would only blow the 8,000-character tool-message cap
+and corrupt the run with truncated JSON. Tool names that collide (two
+servers with the same slug, a repeated tool name) take the next free
+variant (`_2`, `_3`, …) instead of being silently dropped.

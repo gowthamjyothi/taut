@@ -3775,3 +3775,60 @@ main {
     padding: 1px 8px;
     vertical-align: 1px;
 }
+
+/* Generic MCP tool cards (mcp__server__tool): readable args, result,
+   and the strip of generated images. */
+.mcp-tool-card {
+    border: 1px solid #3d3d3d;
+    border-radius: 10px;
+    background: #242424;
+    padding: 10px 12px;
+    font-size: 13px;
+}
+
+.mcp-tool-card .tool-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.mcp-tool-card .tool-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #4da6ff;
+    flex: none;
+}
+
+.mcp-tool-card .tool-name {
+    font-weight: 600;
+    color: #eee;
+}
+
+.mcp-tool-card .tool-args,
+.mcp-tool-card .tool-result {
+    color: #9a9a9a;
+    font-size: 12.5px;
+    margin-top: 4px;
+    word-break: break-word;
+}
+
+.mcp-tool-card .tool-result {
+    color: #c9c9d2;
+}
+
+.mcp-tool-card .tool-images {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    margin-top: 8px;
+    padding-bottom: 4px;
+}
+
+.mcp-tool-card .tool-images img {
+    height: 110px;
+    border-radius: 8px;
+    border: 1px solid #3d3d3d;
+    flex: none;
+    cursor: zoom-in;
+}
