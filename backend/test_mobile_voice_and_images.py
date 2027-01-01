@@ -238,6 +238,32 @@ class MobilePageTests(unittest.TestCase):
         # the wake word still gates hands-free commands
         self.assertIn("extractWakeCommand", self.html)
 
+    def test_the_mic_strategy_is_layered(self):
+        """The mic used to look dead: the capture node never reached
+        the AudioContext destination, so Chrome never pulled it. The
+        new strategy must keep the zero-gain pull, the constraint
+        fallbacks, the watchdog/meter, and auto-recovery wired."""
+        # the pull link that makes the worklet actually run
+        self.assertIn("createGain", self.html)
+        self.assertIn("this.zeroGain.gain.value = 0", self.html)
+        self.assertIn("this.zeroGain.connect(this.inputCtx.destination)", self.html)
+        # both capturers stay wired (worklet + old WebView fallback)
+        self.assertIn("AudioWorkletNode", self.html)
+        self.assertIn("createScriptProcessor", self.html)
+        # layered mic opening: full constraints, then plain audio
+        self.assertIn("openMic", self.html)
+        self.assertIn("{ audio: true }", self.html)
+        # per-failure messages instead of one generic line
+        self.assertIn("micErrorText", self.html)
+        self.assertIn("NotAllowedError", self.html)
+        # the watchdog + the live level meter + auto-recovery
+        self.assertIn("checkMic", self.html)
+        self.assertIn("getByteTimeDomainData", self.html)
+        self.assertIn("devicechange", self.html)
+        self.assertIn("recoverMic", self.html)
+        # contexts are born inside the tap (iOS gesture rule)
+        self.assertIn("inputCtx.resume()", self.html)
+
     def test_generated_images_render_inline_and_in_files(self):
         self.assertIn("t-images", self.html)
         self.assertIn("appendImagesSection", self.html)

@@ -40,8 +40,11 @@ def check(path: Path) -> int:
 
 def main() -> int:
     total = 0
-    for name in ("index.html", "share.html"):
-        total += check(FRONTEND / name)
+    # Every page with an inline script is checked: the mobile app's
+    # voice code once broke silently because only index/share were on
+    # this list.
+    for path in sorted(FRONTEND.glob("*.html")):
+        total += check(path)
     print("ALL OK" if total == 0 else f"{total} script(s) FAILED")
     return 1 if total else 0
 

@@ -383,7 +383,12 @@ a { color: var(--accent); text-decoration: none; }
 #voiceHud[data-state="transcribing"] .vh-dot { background: var(--amber); animation: pulse .9s infinite; }
 #voiceHud[data-state="error"] .vh-dot { background: var(--red); }
 .wave { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
-.wave i { width: 3px; border-radius: 2px; background: var(--red); height: 20%; transition: height .12s ease; }
+.wave i { width: 3px; border-radius: 2px; background: var(--red); height: 20%; transition: height .08s linear; }
+/* The live mic meter drives the bars; a system-muted mic (the OS
+   privacy switch, not TAUT) turns the HUD amber so it says why it
+   hears nothing. */
+#voiceHud[data-muted="1"] { border-color: var(--amber); }
+#voiceHud[data-muted="1"] .vh-dot { background: var(--amber); animation: none; }
 
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
 
@@ -2644,6 +2649,12 @@ const voiceAgent = {
   inputCtx: null,
   outputCtx: null,
   workletNode: null,
+  source: null,
+  /* The pull link (see start): without it Chrome never runs the
+     capture node, and the analyser that feeds the HUD's live meter. */
+  zeroGain: null,
+  analyser: null,
+  meterBuf: null,
   sources: [],
   nextPlayTime: 0,
   ready: false,
@@ -2656,9 +2667,63 @@ const voiceAgent = {
   reconnectTries: 0,
   reconnectDelay: 1000,
   reconnectTimer: null,
+  /* Mic health: frames the capture actually sent, how long nothing
+     moved, how often recovery ran, and the timer/raf pair watching
+     it all. */
+  frameCount: 0,
+  stalledFrames: 0,
+  recoverCount: 0,
+  watchdogTimer: null,
+  meterRaf: 0,
   /* When "Taut" was heard bare (no command): the next utterance —
      even without the wake word — is the command, for 12 s. */
   awaitingCommand: 0,
+
+  /* Actionable per-failure mic messages: "allow the microphone and
+     try again" told nobody what to actually do. */
+  micErrorText(err) {
+    const name = (err && err.name) || "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError")
+      return "Mic blocked — allow it for this site (browser site settings) and tap again";
+    if (name === "NotFoundError" || name === "DevicesNotFoundError")
+      return "No microphone found on this device";
+    if (name === "NotReadableError" || name === "TrackStartError")
+      return "Mic busy — close other apps using it and try again";
+    if (name === "SecurityError")
+      return "The microphone needs HTTPS or the installed app";
+    if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError")
+      return "This device rejected the audio settings";
+    return (err && err.message) || "Microphone unavailable";
+  },
+
+  /* Layered mic opening: full processing constraints first, then a
+     plain retry — some Android devices refuse channelCount/echo
+     combinations that Chrome itself advertised. */
+  async openMic() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error("This browser cannot reach the microphone");
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (e) {
+      if (
+        e && (
+          e.name === "OverconstrainedError" ||
+          e.name === "ConstraintNotSatisfiedError" ||
+          e.name === "NotReadableError"
+        )
+      ) {
+        return await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+      throw e;
+    }
+  },
 
   async start() {
     if (this.active || this.starting) return;
@@ -2672,18 +2737,27 @@ const voiceAgent = {
         return;
       }
       hudSet("armed", "Connecting…");
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      // Both contexts are created synchronously inside the tap: iOS
+      // only lets an AudioContext run when it was born in the user's
+      // gesture, and an awaited getUserMedia in between loses it.
       const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("This browser cannot capture audio");
       this.inputCtx = new AC();
       // The agent's voice comes back as 24 kHz linear16. Most contexts
       // accept that rate; the ones that refuse get their own rate and
       // the player resamples (no chipmunk).
       try { this.outputCtx = new AC({ sampleRate: 24000 }); }
       catch (e) { this.outputCtx = new AC(); }
-      await this.inputCtx.resume();
-      await this.outputCtx.resume();
+      // Resume now, inside the gesture (and again after the mic
+      // opens — Android's autoplay policy suspends contexts that
+      // were born before permission was granted).
+      this.inputCtx.resume().catch(() => {});
+      this.outputCtx.resume().catch(() => {});
+      this.micStream = await this.openMic();
+      const track = this.micStream.getAudioTracks()[0];
+      if (!track) throw new Error("The microphone returned no audio track");
+      this.inputCtx.resume().catch(() => {});
+      this.outputCtx.resume().catch(() => {});
 
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       this.ws = new WebSocket(
@@ -2727,6 +2801,12 @@ const voiceAgent = {
       `;
       const source = this.inputCtx.createMediaStreamSource(this.micStream);
       this.source = source;
+      // The meter taps the raw mic before any processing: live level
+      // bars in the HUD, so "is it even hearing me" is visible.
+      this.analyser = this.inputCtx.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.meterBuf = new Uint8Array(this.analyser.fftSize);
+      source.connect(this.analyser);
       let usedWorklet = false;
       if (this.inputCtx.audioWorklet && typeof this.inputCtx.audioWorklet.addModule === "function") {
         try {
@@ -2759,20 +2839,31 @@ const voiceAgent = {
         };
         this.workletNode = node;
       }
-      source.connect(this.workletNode);
+      // THE mic fix: an audio node that never reaches the destination
+      // is never pulled, so Chrome ran neither the worklet nor the
+      // ScriptProcessor — the mic was "open" but sent silence forever.
+      // A zero-gain link keeps the graph live with no audible echo.
+      this.zeroGain = this.inputCtx.createGain();
+      this.zeroGain.gain.value = 0;
+      this.source.connect(this.workletNode);
+      this.workletNode.connect(this.zeroGain);
+      this.zeroGain.connect(this.inputCtx.destination);
 
       this.ws.onmessage = e => this.onMessage(e);
       this.ws.onclose = () => this.onClosed();
       this.ws.onerror = () => { /* onclose follows with the details */ };
       this.active = true;
       this.ready = false;
+      this.frameCount = 0;
+      this.stalledFrames = 0;
+      this.watchMic(track);
       updateWakeChips();
       hudSet("armed", "Listening for “Taut”…");
     } catch (e) {
       this.userIntent = false;
       await this.stop();
-      hudSet("error", e.message || "Microphone unavailable");
-      toast("Voice: " + (e.message || "allow the microphone and try again"), true);
+      hudSet("error", this.micErrorText(e));
+      toast("Voice: " + this.micErrorText(e), true);
     } finally {
       this.starting = false;
     }
@@ -2808,8 +2899,114 @@ const voiceAgent = {
     this.userIntent = false;
     this.reconnectTries = 0;
     this.reconnectDelay = 1000;
+    this.recoverCount = 0;
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     await this.suspend();
+  },
+
+  /* --- mic health: watch it, prove it, recover it ---------------
+     A dead-looking mic has three everyday causes: the capture graph
+     was never pulled (fixed above with the zero link), the context
+     fell back to "suspended" (autoplay policy), and the track itself
+     died (another app grabbed the mic, a bluetooth route change).
+     The watchdog covers all three; the meter shows the level live. */
+  watchMic(track) {
+    if (track) {
+      track.onended = () => this.recoverMic("the microphone was disconnected");
+    }
+    if (
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.addEventListener === "function"
+    ) {
+      navigator.mediaDevices.addEventListener(
+        "devicechange", this.onDeviceChange
+      );
+    }
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => this.checkMic(), 1000);
+    if (this.meterRaf) cancelAnimationFrame(this.meterRaf);
+    this.meterRaf = requestAnimationFrame(() => this.meter());
+  },
+
+  onDeviceChange() {
+    const v = voiceAgent;
+    if (!v.active) return;
+    const track = v.micStream && v.micStream.getAudioTracks()[0];
+    if (!track || track.readyState === "ended") {
+      v.recoverMic("an audio device changed");
+    }
+  },
+
+  recoverMic(reason) {
+    if (!this.active && !this.starting) return;
+    this.recoverCount += 1;
+    if (this.recoverCount > 5) {
+      this.userIntent = false;
+      this.stop();
+      hudSet("error", "Voice stopped — the microphone kept failing");
+      toast("Voice: the microphone kept failing — check other apps using it", true);
+      return;
+    }
+    toast("Voice: " + reason + " — recovering…");
+    this.active = false;
+    this.ready = false;
+    this.teardownAudio();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.start();
+    }, 900);
+  },
+
+  checkMic() {
+    if (!this.active) return;
+    if (this.inputCtx && this.inputCtx.state === "suspended") {
+      this.inputCtx.resume().catch(() => {});
+    }
+    if (this.outputCtx && this.outputCtx.state === "suspended") {
+      this.outputCtx.resume().catch(() => {});
+    }
+    const track = this.micStream && this.micStream.getAudioTracks()[0];
+    if (track && track.readyState === "ended") {
+      this.recoverMic("the microphone was disconnected");
+      return;
+    }
+    // The session is live but not one frame was ever sent: the graph
+    // is not being pulled or the track is system-muted — recover
+    // instead of sitting there "listening" to nothing.
+    if (this.ready && this.frameCount === 0) {
+      this.stalledFrames += 1;
+      if (this.stalledFrames >= 4) {
+        this.stalledFrames = 0;
+        this.recoverMic("the browser blocked the audio capture");
+      }
+    } else {
+      this.stalledFrames = 0;
+    }
+  },
+
+  /* Live level bars (the HUD's wave) + a system-mute hint, straight
+     from the analyser tap on the raw mic. */
+  meter() {
+    if (!this.active || !this.analyser) { this.meterRaf = 0; return; }
+    this.analyser.getByteTimeDomainData(this.meterBuf);
+    let peak = 0;
+    for (let i = 0; i < this.meterBuf.length; i++) {
+      const v = Math.abs(this.meterBuf[i] - 128) / 128;
+      if (v > peak) peak = v;
+    }
+    const hud = $("voiceHud");
+    if (hud && !hud.hidden) {
+      const bars = $("voiceWave").children;
+      for (let i = 0; i < bars.length; i++) {
+        const jitter = 0.75 + ((i * 37) % 23) / 46;
+        const lvl = Math.min(1, Math.max(0.1, peak * 1.6 * jitter));
+        bars[i].style.height = Math.round(lvl * 100) + "%";
+      }
+      const track = this.micStream && this.micStream.getAudioTracks()[0];
+      hud.dataset.muted = track && track.muted ? "1" : "0";
+    }
+    this.meterRaf = requestAnimationFrame(() => this.meter());
   },
 
   /* Pause without forgetting the user's intent (a hidden tab: the mic
@@ -2824,6 +3021,22 @@ const voiceAgent = {
   },
 
   teardownAudio() {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.meterRaf) {
+      cancelAnimationFrame(this.meterRaf);
+      this.meterRaf = 0;
+    }
+    if (
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.removeEventListener === "function"
+    ) {
+      navigator.mediaDevices.removeEventListener(
+        "devicechange", this.onDeviceChange
+      );
+    }
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.onmessage = null;
@@ -2831,8 +3044,18 @@ const voiceAgent = {
       this.ws = null;
     }
     if (this.workletNode) { try { this.workletNode.disconnect(); } catch (e) {} this.workletNode = null; }
+    if (this.zeroGain) { try { this.zeroGain.disconnect(); } catch (e) {} this.zeroGain = null; }
+    if (this.analyser) { try { this.analyser.disconnect(); } catch (e) {} this.analyser = null; }
     if (this.source) { try { this.source.disconnect(); } catch (e) {} this.source = null; }
-    if (this.micStream) { try { this.micStream.getTracks().forEach(t => t.stop()); } catch (e) {} this.micStream = null; }
+    if (this.micStream) {
+      try {
+        this.micStream.getAudioTracks().forEach(t => {
+          t.onended = null;
+          t.stop();
+        });
+      } catch (e) {}
+      this.micStream = null;
+    }
     if (this.inputCtx) { try { this.inputCtx.close(); } catch (e) {} this.inputCtx = null; }
     if (this.outputCtx) { try { this.outputCtx.close(); } catch (e) {} this.outputCtx = null; }
   },
@@ -2899,9 +3122,13 @@ const voiceAgent = {
     switch (msg.type) {
       case "SettingsApplied":
         this.ready = true;
-        // Healthy again: the next hiccup starts over with a short wait.
+        // Healthy again: the next hiccup starts over with a short wait
+        // and a fresh recovery budget.
         this.reconnectTries = 0;
         this.reconnectDelay = 1000;
+        this.recoverCount = 0;
+        this.frameCount = 0;
+        this.stalledFrames = 0;
         hudSet("capture", "Listening — say “Taut” then your command");
         return;
       case "UserStartedSpeaking":
