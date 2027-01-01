@@ -38,7 +38,9 @@ from agents.browser_service import browser_service
 from agents.planner import AgentPlanner, AgentPlanningError
 from agents.tool_display import (
     extract_tool_images,
+    extract_tool_videos,
     images_from_mcp_content,
+    videos_from_mcp_content,
     summarize_tool_args,
     summarize_tool_result,
 )
@@ -1840,18 +1842,31 @@ class AgentManager:
                     result_summary = summarize_tool_result(tool_name, structured)
                     if result_summary:
                         finished_activity["result"] = result_summary
-                    # Generated pictures (an MCP image tool, for example)
-                    # render in the agent window's tool cards too.
-                    tool_images = extract_tool_images({
+                    # Generated pictures (an MCP image tool, for
+                    # example) render in the agent window's tool cards
+                    # too — and generated videos play in theirs.
+                    tool_media = {
                         "images": images_from_mcp_content(
                             getattr(result, "content", []) or []
                         ),
                         "structured": structured
                         if isinstance(structured, dict)
                         else None,
-                    })
+                    }
+                    tool_images = extract_tool_images(tool_media)
                     if tool_images:
                         finished_activity["images"] = tool_images
+                    # Hosted video URLs only in the agent window: there
+                    # is no chat workspace to persist a base64 clip into
+                    # here, and streaming megabytes of data URL over
+                    # the event would swamp the UI. The model's own
+                    # outcome is text-only either way.
+                    tool_videos = [
+                        src for src in extract_tool_videos(tool_media)
+                        if src.startswith(("http://", "https://"))
+                    ]
+                    if tool_videos:
+                        finished_activity["videos"] = tool_videos
                 await emit_event(finished_activity)
                 return outcome
 

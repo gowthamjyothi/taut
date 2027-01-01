@@ -711,11 +711,14 @@
                 name: event.name,
                 target: event.target || "",
                 status: event.status || "running",
-                // Card payloads (search sources, mail fields, file paths)
-                // ride the same event, so the thinking log can render a
-                // per-tool card instead of a plain chip.
+                // Card payloads (search sources, mail fields, file
+                // paths, generated media) ride the same event, so the
+                // thinking log can render a per-tool card instead of a
+                // plain chip.
                 args: event.args || null,
                 result: event.result || null,
+                images: Array.isArray(event.images) ? event.images : null,
+                videos: Array.isArray(event.videos) ? event.videos : null,
             };
             if (index >= 0) log[index] = entry;
             else log.push(entry);
@@ -4735,6 +4738,86 @@
             return card;
         }
 
+        // The big in-chat rendering of a tool run that generated
+        // videos: a player card — the clip plays right in the chat,
+        // with where it was saved and an open-in-tab link.
+        function buildGeneratedVideoCard(entry, videos)
+        {
+            const card = document.createElement("div");
+            card.className = "tool-card generated-image-card";
+            const head = document.createElement("div");
+            head.className = "tool-card-head";
+            const dot = document.createElement("span");
+            dot.className = "tool-dot";
+            head.append(dot);
+            const label = document.createElement("span");
+            label.className = "tool-name";
+            label.textContent = String(entry.name)
+                .replace(/^mcp__/, "")
+                .replace(/__/g, " · ")
+                .replace(/_/g, " ");
+            head.append(label);
+            const badge = document.createElement("span");
+            badge.className = "generated-image-badge";
+            badge.textContent = "Generated video";
+            head.append(badge);
+            card.append(head);
+            const gallery = document.createElement("div");
+            gallery.className = "generated-videos";
+            const savedLinks = [];
+            videos.forEach(src => {
+                const frame = document.createElement("figure");
+                const video = document.createElement("video");
+                video.controls = true;
+                video.preload = "metadata";
+                video.src = src;
+                frame.append(video);
+                const open = document.createElement("a");
+                open.className = "generated-video-open";
+                open.textContent = "Open";
+                open.target = "_blank";
+                open.rel = "noopener";
+                frame.append(open);
+                if (src.startsWith("data:")) {
+                    // A data URL only ever appears when a clip could not
+                    // be saved; it still plays, and Open hands the bytes
+                    // to the browser's own player as a download.
+                    video.addEventListener("error", () => frame.remove());
+                    open.href = src;
+                    open.download = "generated-video.mp4";
+                } else {
+                    open.href = src;
+                }
+                gallery.append(frame);
+                if (src.startsWith("/api/chat/")) {
+                    const name = decodeURIComponent(
+                        src.split("/").pop() || "video"
+                    );
+                    if (!savedLinks.some(item => item.name === name)) {
+                        savedLinks.push({name, href: src});
+                    }
+                }
+            });
+            card.append(gallery);
+            if (savedLinks.length) {
+                const saved = document.createElement("div");
+                saved.className = "generated-image-saved";
+                const note = document.createElement("span");
+                note.textContent = "Saved to Files";
+                saved.append(note);
+                savedLinks.forEach(item => {
+                    const link = document.createElement("a");
+                    link.href = item.href;
+                    link.target = "_blank";
+                    link.rel = "noopener";
+                    link.textContent = item.name;
+                    saved.append(link);
+                });
+                card.append(saved);
+            }
+            return card;
+        }
+
         // A media-generation tool that is still running: the image's
         // own placeholder — the size the picture will be — filling from
         // 1% to 100% while it generates; the finished event runs the bar
@@ -4796,9 +4879,15 @@
 
         function buildMcpToolCard(entry, context = {})
         {
-            // A connected MCP server's tool. When it generated pictures
-            // the card is the picture — the big gallery card renders
-            // right in the chat, with the file it was saved as.
+            // A connected MCP server's tool. When it generated clips
+            // the card is the player — when it generated pictures, the
+            // gallery — with the file it was saved as.
+            const generatedVideos = Array.isArray(entry.videos)
+                ? entry.videos.filter(src => typeof src === "string" && src)
+                : [];
+            if (generatedVideos.length) {
+                return buildGeneratedVideoCard(entry, generatedVideos);
+            }
             const generated = Array.isArray(entry.images)
                 ? entry.images.filter(src => typeof src === "string" && src)
                 : [];
@@ -4853,8 +4942,15 @@
         function buildToolCard(entry, context = {}, keepIndex = 0)
         {
             if (!entry || typeof entry.name !== "string") return null;
-            // Any tool that generated pictures gets the gallery card —
-            // MCP image tools and anything else that returns images.
+            // Any tool that generated clips gets the player card, and
+            // anything with pictures the gallery card — MCP video/image
+            // tools and anything else that returns media.
+            const generatedVideos = Array.isArray(entry.videos)
+                ? entry.videos.filter(src => typeof src === "string" && src)
+                : [];
+            if (generatedVideos.length) {
+                return buildGeneratedVideoCard(entry, generatedVideos);
+            }
             const generated = Array.isArray(entry.images)
                 ? entry.images.filter(src => typeof src === "string" && src)
                 : [];
@@ -4913,11 +5009,11 @@
                 else container.append(card);
             };
             // The generation finished: run the placeholder's bar to
-            // 100%, then reveal the picture — 1% → 100% → the image.
+            // 100%, then reveal the picture or clip.
             if (existing
                 && existing.classList.contains("generating-card")
-                && Array.isArray(entry.images)
-                && entry.images.length) {
+                && ((Array.isArray(entry.images) && entry.images.length)
+                    || (Array.isArray(entry.videos) && entry.videos.length))) {
                 const fill = existing.querySelector(".gen-progress-fill");
                 const text = existing.querySelector(".gen-progress-label");
                 if (fill && text) {
@@ -5541,6 +5637,17 @@
                 || /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lowered);
         }
 
+        // A file the chat should treat as a video: the videos/ folder
+        // the backend saves generated clips into, or any video
+        // extension.
+        function isVideoPath(path)
+        {
+            if (typeof path !== "string") return false;
+            const lowered = path.toLowerCase();
+            return lowered.startsWith("videos/")
+                || /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/.test(lowered);
+        }
+
         let chat_preview_token_value = null;
         const chat_html_seen = new Set();
 
@@ -5621,7 +5728,8 @@
                 link.href = "/api/chat/" + encodeURIComponent(current_chat_id)
                     + "/file/" + file.path.split("/").map(encodeURIComponent).join("/");
                 // Generated pictures list with a thumbnail next to their
-                // name, so the Files tab shows the image itself.
+                // name, so the Files tab shows the image itself; generated
+                // videos list a compact player instead.
                 if (isImagePath(file.path)) {
                     const thumb = document.createElement("img");
                     thumb.className = "chat-file-thumb";
@@ -5629,6 +5737,16 @@
                     thumb.alt = "";
                     thumb.loading = "lazy";
                     link.append(thumb);
+                    const label = document.createElement("span");
+                    label.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
+                    link.append(label);
+                } else if (isVideoPath(file.path)) {
+                    const player = document.createElement("video");
+                    player.className = "chat-file-video";
+                    player.controls = true;
+                    player.preload = "metadata";
+                    player.src = link.href;
+                    link.append(player);
                     const label = document.createElement("span");
                     label.textContent = file.path + "  \u00b7  " + file.bytes + " bytes";
                     link.append(label);

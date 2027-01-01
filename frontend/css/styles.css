@@ -3957,6 +3957,60 @@ main {
     text-decoration: underline;
 }
 
+/* A tool run that generated videos: the same card shape, but the
+   gallery is a stack of <video> players. */
+.generated-videos {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.generated-videos figure {
+    margin: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #000;
+    border: 1px solid #3d3d3d;
+    position: relative;
+}
+
+.generated-videos video {
+    display: block;
+    width: 100%;
+    max-height: 420px;
+    background: #000;
+}
+
+.generated-video-open {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    font-size: 11px;
+    color: #fff;
+    background: #0009;
+    border: 1px solid #ffffff2e;
+    border-radius: 999px;
+    padding: 2px 10px;
+    text-decoration: none;
+}
+
+.generated-video-open:hover,
+.generated-video-open:focus {
+    background: #000c;
+    text-decoration: underline;
+}
+
+/* The Files tab previews a generated clip with a compact player. */
+.chat-file-video {
+    width: 96px;
+    height: 54px;
+    border-radius: 6px;
+    border: 1px solid #3d3d3d;
+    background: #000;
+    flex: none;
+}
+
 /* Pictures inside markdown replies ("![a cat](https://…)"). */
 .md-image,
 .markdown-body img {

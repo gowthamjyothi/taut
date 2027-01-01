@@ -26,7 +26,10 @@ from urllib.parse import urlparse
 
 from mcp import ClientSession
 
-from agents.tool_display import images_from_mcp_content
+from agents.tool_display import (
+    images_from_mcp_content,
+    videos_from_mcp_content,
+)
 
 # How long a listed tool catalog stays fresh (listing re-connects and
 # initializes an MCP session, so a short cache keeps chats snappy).
@@ -236,8 +239,11 @@ async def call_tool(
     # MCP tool results carry generated pictures as image content items
     # (base64 + mimeType). They never survived call_tool before — the
     # chat and agent cards could only show text — so they are collected
-    # here and ride the tool_activity events.
+    # here and ride the tool_activity events. Video content items get
+    # the same treatment (the SDK has no video type yet, but a server or
+    # a newer SDK may surface one).
     images = images_from_mcp_content(getattr(result, "content", []) or [])
+    videos = videos_from_mcp_content(getattr(result, "content", []) or [])
     structured = getattr(result, "structuredContent", None)
     if len(text) > _MAX_TOOL_CHARS:
         text = text[:_MAX_TOOL_CHARS] + "\n… (truncated)"
@@ -245,5 +251,6 @@ async def call_tool(
         "text": text,
         "structured": structured if isinstance(structured, dict) else None,
         "images": images,
+        "videos": videos,
         "is_error": bool(getattr(result, "isError", False)),
     }

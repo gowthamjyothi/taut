@@ -62,6 +62,11 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
 .generated-images{display:flex;flex-direction:column;gap:10px;margin-top:8px}
 .generated-images figure{margin:0;border-radius:10px;overflow:hidden;background:#1a1a1a;border:1px solid #33373f}
 .generated-images img{display:block;width:100%;max-height:380px;object-fit:contain;cursor:zoom-in;background:#1a1a1a}
+/* A tool run that generated videos: the player card. */
+.generated-videos{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.generated-videos figure{margin:0;border-radius:10px;overflow:hidden;background:#000;border:1px solid #33373f;position:relative}
+.generated-videos video{display:block;width:100%;max-height:380px;background:#000}
+.generated-videos .gen-open{position:absolute;right:8px;bottom:8px;font-size:11px;color:#fff;background:#0009;border:1px solid #ffffff2e;border-radius:999px;padding:2px 10px;text-decoration:none}
 .share-empty{color:#9a9a9a;text-align:center;padding:64px 12px;font-size:15px}
 .share-error{color:#ff9d9d;text-align:center;padding:8px 2px 0;font-size:14px;max-width:80%;align-self:center}
 @media(max-width:700px){
@@ -641,10 +646,61 @@ body{margin:0;background:#1c1c1e;color:#eee;font:15px/1.55 Arial,Helvetica,sans-
         return card;
     }
 
+    // A tool run that generated videos: the clip plays on the public
+    // page too, with the chat's local file URLs rewritten to the
+    // read-only share endpoint.
+    function buildGeneratedVideoCard(entry)
+    {
+        var videos = (Array.isArray(entry.videos) ? entry.videos : [])
+            .filter(function (src) { return typeof src === "string" && src; });
+        if (!videos.length) return null;
+        var card = document.createElement("div");
+        card.className = "tool-card generated-image-card";
+        var head = document.createElement("div");
+        head.className = "tool-card-head";
+        head.append(iconSpan("image"));
+        var label = document.createElement("span");
+        label.className = "tool-name";
+        label.textContent = "Generated video";
+        head.append(label);
+        card.append(head);
+        var gallery = document.createElement("div");
+        gallery.className = "generated-videos";
+        videos.forEach(function (src) {
+            var shared = sharedImageSrc(src);
+            var figure = document.createElement("figure");
+            var video = document.createElement("video");
+            video.controls = true;
+            video.preload = "metadata";
+            video.setAttribute("playsinline", "");
+            video.src = shared;
+            figure.append(video);
+            var open = document.createElement("a");
+            open.className = "gen-open";
+            open.textContent = "Open";
+            open.target = "_blank";
+            open.rel = "noopener";
+            open.href = shared;
+            figure.append(open);
+            gallery.append(figure);
+        });
+        card.append(gallery);
+        return card;
+    }
+
     function buildToolCard(entry)
     {
         if (!entry || typeof entry.name !== "string") return null;
-        // An MCP tool run with generated pictures renders its gallery.
+        // An MCP tool run with generated clips renders its player, and
+        // one with pictures its gallery.
+        var generatedVideos = Array.isArray(entry.videos)
+            ? entry.videos.filter(function (src) {
+                return typeof src === "string" && src;
+            })
+            : [];
+        if (generatedVideos.length && String(entry.name).indexOf("mcp__") === 0) {
+            return buildGeneratedVideoCard(entry);
+        }
         var generated = Array.isArray(entry.images)
             ? entry.images.filter(function (src) {
                 return typeof src === "string" && src;

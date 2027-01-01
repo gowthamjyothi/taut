@@ -707,3 +707,18 @@ megabytes, which would only blow the 8,000-character tool-message cap
 and corrupt the run with truncated JSON. Tool names that collide (two
 servers with the same slug, a repeated tool name) take the next free
 variant (`_2`, `_3`, …) instead of being silently dropped.
+
+MCP tools that **generate videos** (CogVideoX, Veo, and friends) get
+the same treatment with their own lane: `extract_tool_videos` collects
+hosted MP4/WebM URLs (structured `video_url` / `videos` lists, bare or
+markdown links in the text, capping at 2 clips per run) and any base64
+video items. In the chat, `persist_chat_tool_videos` saves each clip
+into the chat's video workspace (`videos/generated-<hash>.mp4`) with
+its own caps (60 MB per clip, 180 MB per chat) — the event stream only
+ever carries local or hosted URLs, never megabytes of base64. The file
+endpoint answers Range requests (206) so seeking and Safari work, and
+the clip plays right in the chat card (`<video controls>`, web + app +
+share page) with a compact player in the Files tab and real video
+bytes in the zip downloads. The agent window renders hosted video URLs
+the same way (`python scripts/check_generated_videos_front.py` and
+`backend/test_generated_videos.py` cover the whole lane).

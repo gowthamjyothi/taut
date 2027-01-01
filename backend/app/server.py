@@ -60,7 +60,9 @@ from agents import ask_user as ask_user_registry
 from agents import mcp_client
 from agents.tool_display import (
     MAX_TOOL_IMAGES,
+    MAX_TOOL_VIDEOS,
     extract_tool_images,
+    extract_tool_videos,
     result_for_model,
     summarize_tool_args,
     summarize_tool_result,
@@ -955,6 +957,14 @@ _CHAT_FILES: OrderedDict[str, OrderedDict[str, str]] = OrderedDict()
 CHAT_IMAGE_MAX_PER_IMAGE = 5_000_000
 CHAT_IMAGE_MAX_TOTAL = 30_000_000
 _CHAT_IMAGE_FILES: OrderedDict[str, OrderedDict[str, bytes]] = OrderedDict()
+# Generated videos (an MCP video tool, for example) get the same
+# treatment as pictures but their own store and bigger caps: a rendered
+# MP4 clip is dozens of megabytes, so the per-video and per-chat caps
+# are sized for a few long clips, and the Files tab lists them with the
+# rest of the workspace.
+CHAT_VIDEO_MAX_PER_VIDEO = 60_000_000
+CHAT_VIDEO_MAX_TOTAL = 180_000_000
+_CHAT_VIDEO_FILES: OrderedDict[str, OrderedDict[str, bytes]] = OrderedDict()
 # Per-chat random tokens that unlock /chat_preview/{chat_id}/{token}/...:
 # the preview iframe renders generated HTML in a sandboxed (opaque) origin,
 # so its subresource requests cannot carry the session cookie. The token
@@ -984,6 +994,7 @@ def _chat_file_map(chat_id: str) -> "OrderedDict[str, str]":
         evicted, _ = _CHAT_FILES.popitem(last=False)
         _CHAT_PREVIEW_TOKENS.pop(evicted, None)
         _CHAT_IMAGE_FILES.pop(evicted, None)
+        _CHAT_VIDEO_FILES.pop(evicted, None)
     return files
 
 
@@ -1002,6 +1013,18 @@ _IMAGE_MIME_EXT = {
     "image/avif": "avif",
 }
 
+# The mime types a generated video may carry, mapped to the extension
+# its saved path uses (mp4 and webm play everywhere; the rest download).
+_VIDEO_MIME_EXT = {
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "video/x-m4v": "m4v",
+    "video/x-matroska": "mkv",
+    "video/x-msvideo": "avi",
+    "video/ogg": "ogv",
+}
+
 
 def _chat_image_map(chat_id: str) -> "OrderedDict[str, bytes]":
     """The chat's image map (path -> bytes), LRU-refreshed like the
@@ -1016,7 +1039,25 @@ def _chat_image_map(chat_id: str) -> "OrderedDict[str, bytes]":
         evicted, _ = _CHAT_IMAGE_FILES.popitem(last=False)
         _CHAT_FILES.pop(evicted, None)
         _CHAT_PREVIEW_TOKENS.pop(evicted, None)
+        _CHAT_VIDEO_FILES.pop(evicted, None)
     return images
+
+
+def _chat_video_map(chat_id: str) -> "OrderedDict[str, bytes]":
+    """The chat's video map (path -> bytes), LRU-refreshed and evicted
+    with the other chat stores."""
+    videos = _CHAT_VIDEO_FILES.get(chat_id)
+    if videos is None:
+        videos = OrderedDict()
+        _CHAT_VIDEO_FILES[chat_id] = videos
+    else:
+        _CHAT_VIDEO_FILES.move_to_end(chat_id)
+    while len(_CHAT_VIDEO_FILES) > CHAT_FILE_STORE_MAX_CHATS:
+        evicted, _ = _CHAT_VIDEO_FILES.popitem(last=False)
+        _CHAT_FILES.pop(evicted, None)
+        _CHAT_IMAGE_FILES.pop(evicted, None)
+        _CHAT_PREVIEW_TOKENS.pop(evicted, None)
+    return videos
 
 
 def _store_chat_image(chat_id: str, path: str, data: bytes) -> None:
@@ -1036,6 +1077,122 @@ def _store_chat_image(chat_id: str, path: str, data: bytes) -> None:
             break
         del images[oldest]
     images[path] = data
+
+
+def _store_chat_video(chat_id: str, path: str, data: bytes) -> None:
+    """Save one video's bytes in the chat's video map, honoring the
+    per-video and per-chat byte caps (oldest videos drop off first)."""
+    if not data or len(data) > CHAT_VIDEO_MAX_PER_VIDEO:
+        raise ValueError("Video exceeds the chat's video size limit")
+    videos = _chat_video_map(chat_id)
+    videos.pop(path, None)
+    while (
+        data
+        and sum(len(value) for value in videos.values()) + len(data)
+        > CHAT_VIDEO_MAX_TOTAL
+    ):
+        oldest = next(iter(videos), None)
+        if oldest is None:
+            break
+        del videos[oldest]
+    videos[path] = data
+
+
+def _decode_data_video_url(source: str) -> tuple[bytes, str] | None:
+    """(bytes, mime) from a data:video/...;base64,... URL, or None."""
+    match = re.match(r"^data:(video/[a-zA-Z0-9.+-]+);base64,(.+)$", source.strip(), re.DOTALL)
+    if not match:
+        return None
+    mime, blob = match.group(1).lower(), match.group(2)
+    try:
+        data = base64.b64decode(blob, validate=False)
+    except Exception:
+        return None
+    if not data:
+        return None
+    return data, mime
+
+
+async def _download_video(url: str) -> tuple[bytes, str] | None:
+    """(bytes, mime) for a hosted video, or None when the download
+    fails, is not a video, or is over the size cap.
+
+    Videos are much bigger than pictures, so the download gets both a
+    longer timeout and the video store's own cap.
+    """
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True, timeout=httpx.Timeout(120.0, connect=15.0)
+        ) as client:
+            response = await client.get(url)
+        response.raise_for_status()
+    except Exception:
+        return None
+    mime = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    data = response.content
+    if not data or len(data) > CHAT_VIDEO_MAX_PER_VIDEO:
+        return None
+    if mime not in _VIDEO_MIME_EXT:
+        # Some hosts answer a generic type; the URL's own extension is
+        # the fallback signal that this really is a video.
+        if not re.search(
+            r"\.(mp4|webm|mov|m4v|mkv|avi|ogv)([?#].*)?$", url, re.IGNORECASE
+        ):
+            return None
+        mime = "video/mp4"
+    return data, mime
+
+
+async def persist_chat_tool_videos(
+    chat_id: str, sources: list[str]
+) -> tuple[list[str], list[str]]:
+    """Save the videos a tool generated as files in the chat's video
+    workspace — the video twin of persist_chat_tool_images.
+
+    Base64 data URLs are always saved (then only their local file URL
+    rides the event stream — a clip is megabytes, far too big to stream
+    inline) and skipped when they cannot be saved: a video that cannot
+    be stored cannot be rendered either. Hosted URLs are downloaded
+    when reachable; a failed download keeps the original URL, which
+    the <video> element streams straight from the host. Files are named
+    videos/generated-<hash>.<ext>, so the same clip twice saves once.
+
+    Returns (renderable_sources, saved_paths).
+    """
+    renderable: list[str] = []
+    saved_paths: list[str] = []
+    for source in sources[:MAX_TOOL_VIDEOS]:
+        if not isinstance(source, str) or not source.strip():
+            continue
+        source = source.strip()
+        if source.startswith("data:"):
+            decoded = _decode_data_video_url(source)
+            if decoded is None:
+                continue
+            data, mime = decoded
+        elif source.startswith(("http://", "https://")):
+            decoded = await _download_video(source)
+            if decoded is None:
+                # The remote clip still plays from its own URL even
+                # though it could not be saved as a file.
+                renderable.append(source)
+                continue
+            data, mime = decoded
+        else:
+            continue
+        digest = hashlib.sha1(data).hexdigest()[:10]
+        extension = _VIDEO_MIME_EXT.get(mime, "mp4")
+        path = f"videos/generated-{digest}.{extension}"
+        try:
+            _store_chat_video(chat_id, path, data)
+        except ValueError:
+            # Over the caps and not downloadable elsewhere: dropping it
+            # is better than streaming megabytes of base64.
+            continue
+        if path not in saved_paths:
+            saved_paths.append(path)
+        renderable.append(f"/api/chat/{chat_id}/file/{path}")
+    return renderable, saved_paths
 
 
 def _decode_data_image_url(source: str) -> tuple[bytes, str] | None:
@@ -1126,9 +1283,11 @@ async def persist_chat_tool_images(
 
 def chat_file_list(chat_id: str) -> list[dict]:
     """The chat's files: created/uploaded text files plus the generated
-    pictures saved under images/… (the Files tab lists both together)."""
+    pictures (images/…) and videos (videos/…) — the Files tab lists
+    all three together."""
     files = _CHAT_FILES.get(chat_id) or {}
     images = _CHAT_IMAGE_FILES.get(chat_id) or {}
+    videos = _CHAT_VIDEO_FILES.get(chat_id) or {}
     listed = [
         {"path": path, "bytes": len(content)}
         for path, content in files.items()
@@ -1136,6 +1295,10 @@ def chat_file_list(chat_id: str) -> list[dict]:
     listed.extend(
         {"path": path, "bytes": len(content)}
         for path, content in images.items()
+    )
+    listed.extend(
+        {"path": path, "bytes": len(content)}
+        for path, content in videos.items()
     )
     return listed
 
@@ -2116,6 +2279,9 @@ async def _chat_stream(
                                 # Files tab render them inline.
                                 if mcp_result.get("images"):
                                     result["images"] = mcp_result["images"]
+                                # Generated videos the same way.
+                                if mcp_result.get("videos"):
+                                    result["videos"] = mcp_result["videos"]
                                 if not result:
                                     result = {
                                         "result": (
@@ -2155,17 +2321,37 @@ async def _chat_stream(
                                 "Could not save the generated images for "
                                 "chat %s", req.chat_id,
                             )
+                    # Generated videos get the same treatment with their
+                    # own store: base64 clips become local file URLs (the
+                    # event never streams megabytes), hosted ones are
+                    # downloaded into the Files tab when reachable.
+                    tool_videos = extract_tool_videos(result)
+                    saved_video_paths: list[str] = []
+                    if tool_videos:
+                        try:
+                            tool_videos, saved_video_paths = (
+                                await persist_chat_tool_videos(
+                                    req.chat_id, tool_videos
+                                )
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Could not save the generated videos for "
+                                "chat %s", req.chat_id,
+                            )
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        # The model never sees the image payloads (a
-                        # generated picture is megabytes of base64 that
+                        # The model never sees the image or video payloads
+                        # (generated media is megabytes of base64 that
                         # would only blow the size cap and corrupt the
                         # run) — it gets a note that they exist, where
                         # they were saved, and that they are displayed.
                         "content": json.dumps(
                             result_for_model(
-                                result, tool_images or [], saved_image_paths
+                                result, tool_images or [],
+                                saved_image_paths,
+                                tool_videos or [], saved_video_paths,
                             ),
                             ensure_ascii=False,
                         )[:8000],
@@ -2187,6 +2373,9 @@ async def _chat_stream(
                     # render right in the chat card.
                     if tool_images:
                         finished["images"] = tool_images
+                    # Generated videos too — their player card.
+                    if tool_videos:
+                        finished["videos"] = tool_videos
                     yield f"data: {json.dumps(finished, ensure_ascii=False)}\n\n"
                     if not failed:
                         # The live status line flips to its past tense
@@ -2206,15 +2395,19 @@ async def _chat_stream(
                         saved_event["result"] = detail
                     if tool_images:
                         saved_event["images"] = tool_images
+                    if tool_videos:
+                        saved_event["videos"] = tool_videos
                     tool_events.append(saved_event)
                     if (
-                        name in CHAT_FILE_TOOL_NAMES or saved_image_paths
+                        name in CHAT_FILE_TOOL_NAMES
+                        or saved_image_paths
+                        or saved_video_paths
                     ) and not failed:
                         # Deliver the fresh file list (with the preview
                         # token) so the frontend can offer downloads, list
-                        # a just-generated picture in the Files tab, and
-                        # point the Browser tab at new HTML while the chat
-                        # is still streaming.
+                        # a just-generated picture or video in the Files
+                        # tab, and point the Browser tab at new HTML while
+                        # the chat is still streaming.
                         yield f"data: {json.dumps({'type': 'files', 'files': chat_file_list(req.chat_id), 'preview_token': chat_preview_token(req.chat_id)}, ensure_ascii=False)}\n\n"
 
             response_text = "".join(parts)
@@ -2616,6 +2809,14 @@ async def get_shared_agent_file(chat_id: str, path: str):
                 content=image_bytes,
                 media_type=mimetypes.guess_type(normalized)[0] or "image/png",
             )
+        # A generated video (videos/…) plays inline as well.
+        video_bytes = (_CHAT_VIDEO_FILES.get(chat_id) or {}).get(normalized)
+        if video_bytes is not None:
+            return Response(
+                content=video_bytes,
+                media_type=mimetypes.guess_type(normalized)[0] or "video/mp4",
+                headers={"Accept-Ranges": "bytes"},
+            )
         raise HTTPException(status_code=404, detail="Not found")
     if share.get("kind") != "agent":
         raise HTTPException(status_code=404, detail="Not found")
@@ -2641,11 +2842,14 @@ async def get_shared_agent_zip(chat_id: str):
     if share.get("kind") == "chat":
         files = _CHAT_FILES.get(chat_id) or {}
         images = _CHAT_IMAGE_FILES.get(chat_id) or {}
+        videos = _CHAT_VIDEO_FILES.get(chat_id) or {}
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for file_path, content in files.items():
                 archive.writestr(file_path, content)
             for file_path, content in images.items():
+                archive.writestr(file_path, content)
+            for file_path, content in videos.items():
                 archive.writestr(file_path, content)
         return Response(
             content=buffer.getvalue(),
@@ -3043,11 +3247,46 @@ def list_chat_files(chat_id: str, request: Request):
     }
 
 
+def _range_response(
+    data: bytes, media_type: str, filename: str, request: Request
+) -> Response:
+    """A video file served inline, honoring Range requests.
+
+    A <video> element asks for byte ranges (seeking, and Safari's
+    initial probe only plays at all when 206 answers come back), so a
+    single "bytes=start-end" header slices the clip; anything
+    malformed falls back to the whole file.
+    """
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": f'inline; filename="{filename}"',
+    }
+    range_header = request.headers.get("range")
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", (range_header or "").strip())
+    if match:
+        start_text, end_text = match.group(1), match.group(2)
+        start = int(start_text) if start_text else 0
+        end = int(end_text) if end_text else len(data) - 1
+        if start < len(data) and start <= end:
+            end = min(end, len(data) - 1)
+            return Response(
+                data[start : end + 1],
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    **headers,
+                    "Content-Range": f"bytes {start}-{end}/{len(data)}",
+                },
+            )
+    return Response(data, media_type=media_type, headers=headers)
+
+
 @app.get("/api/chat/{chat_id}/file/{file_path:path}")
 def download_chat_file(chat_id: str, file_path: str, request: Request):
-    """Deliver one file the chat model built (or a picture a tool
-    generated). Images render inline so the chat's <img> cards and the
-    Files tab previews both load them; everything else downloads."""
+    """Deliver one file the chat model built (or a picture/video a tool
+    generated). Images and videos render inline so the chat's <img> and
+    <video> cards and the Files tab previews both load them; everything
+    else downloads."""
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -3082,6 +3321,18 @@ def download_chat_file(chat_id: str, file_path: str, request: Request):
                     f'inline; filename="{normalized.rsplit("/", 1)[-1]}"'
                 ),
             },
+        )
+    video_bytes = (_CHAT_VIDEO_FILES.get(chat_id) or {}).get(normalized)
+    if video_bytes is not None:
+        media_type = (
+            mimetypes.guess_type(normalized)[0]
+            or "video/mp4"
+        )
+        return _range_response(
+            video_bytes,
+            media_type,
+            normalized.rsplit("/", 1)[-1],
+            request,
         )
     raise HTTPException(status_code=404, detail="File not found")
 
@@ -3131,7 +3382,8 @@ def download_chat_files_zip(chat_id: str, request: Request):
         raise HTTPException(status_code=404, detail="Chat not found")
     files = _CHAT_FILES.get(chat_id) or {}
     images = _CHAT_IMAGE_FILES.get(chat_id) or {}
-    if not files and not images:
+    videos = _CHAT_VIDEO_FILES.get(chat_id) or {}
+    if not files and not images and not videos:
         raise HTTPException(status_code=404, detail="No files in this chat yet")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -3139,6 +3391,9 @@ def download_chat_files_zip(chat_id: str, request: Request):
             archive.writestr(path, content)
         # Generated pictures ship as real image bytes in the archive.
         for path, content in images.items():
+            archive.writestr(path, content)
+        # And generated clips as real video bytes.
+        for path, content in videos.items():
             archive.writestr(path, content)
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", chat_id).strip("-") or "chat"
     return Response(

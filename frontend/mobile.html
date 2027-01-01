@@ -225,6 +225,14 @@ a { color: var(--accent); text-decoration: none; }
 .tool-card .gen-images { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .tool-card .gen-images figure { margin: 0; border-radius: 10px; overflow: hidden; background: #0b0b10; border: 1px solid var(--line); }
 .tool-card .gen-images img { display: block; width: 100%; max-height: 300px; object-fit: contain; cursor: zoom-in; background: #0b0b10; }
+/* A tool run that generated videos: the player card. */
+.tool-card .gen-videos { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.tool-card .gen-videos figure { margin: 0; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--line); position: relative; }
+.tool-card .gen-videos video { display: block; width: 100%; max-height: 340px; background: #000; }
+.gen-video-open { position: absolute; right: 6px; bottom: 6px; font-size: 10px; color: #fff; background: #0009; border: 1px solid #ffffff2e; border-radius: 999px; padding: 2px 8px; }
+.file-row video.f-thumb-video { width: 84px; height: 47px; border-radius: 8px; border: 1px solid var(--line); background: #000; flex: none; }
+.t-video-strip { display: flex; flex-direction: column; gap: 8px; }
+.t-video-strip video { width: 100%; max-height: 200px; border-radius: 10px; background: #000; border: 1px solid var(--line); }
 .tool-card .gen-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--dim); font-size: 11.5px; }
 .tool-card .gen-saved a { margin-top: 0; color: var(--accent); word-break: break-all; }
 
@@ -946,6 +954,7 @@ const S = {
   chatEffort: "low",
   chatFiles: [],
   chatImages: [],
+  chatVideos: [],
   chatPreviewToken: null,
   agentId: null,
   agentName: "Agent",
@@ -954,6 +963,7 @@ const S = {
   agentTodos: [],
   agentFiles: [],
   agentImages: [],
+  agentVideos: [],
   agentSelected: [],
   agentPlugins: [],
   agentSeen: 0,
@@ -1096,6 +1106,7 @@ async function newChat() {
   S.chatId = chat_id;
   S.chatFiles = [];
   S.chatImages = [];
+  S.chatVideos = [];
   S.chatPreviewToken = null;
   $("chatMessages").replaceChildren();
   navigate("#/chat/" + chat_id);
@@ -1129,6 +1140,7 @@ async function openChat(chat_id) {
   S.chatId = chat_id;
   S.chatFiles = [];
   S.chatImages = [];
+  S.chatVideos = [];
   S.chatPreviewToken = null;
   $("chatMessages").replaceChildren();
   const res = await api("/api/get_chat/" + encodeURIComponent(chat_id), { err: "Could not load this chat" });
@@ -1142,6 +1154,14 @@ async function openChat(chat_id) {
       entry.images.forEach(src => {
         if (typeof src === "string" && !S.chatImages.includes(src)) {
           S.chatImages.push(src);
+        }
+      });
+    }
+    // Videos the same way — the Files tab plays them.
+    if (entry.role === "tool" && Array.isArray(entry.videos)) {
+      entry.videos.forEach(src => {
+        if (typeof src === "string" && !S.chatVideos.includes(src)) {
+          S.chatVideos.push(src);
         }
       });
     }
@@ -1379,8 +1399,13 @@ function buildGeneratingCard(entry) {
 }
 
 function buildToolCard(entry, fileHref) {
-  // A tool run that generated pictures renders the picture itself as
-  // the card — big, in the chat — plus the file it was saved as.
+  // A tool run that generated videos renders the player card, and one
+  // with pictures the picture itself as the card — big, in the chat —
+  // plus the file it was saved as.
+  const genVideos = Array.isArray(entry.videos)
+    ? entry.videos.filter(src => typeof src === "string" && src)
+    : [];
+  if (genVideos.length) return buildGeneratedVideoCard(entry, genVideos);
   const genImages = Array.isArray(entry.images)
     ? entry.images.filter(src => typeof src === "string" && src)
     : [];
@@ -1453,6 +1478,51 @@ function buildGeneratedImageCard(entry, images) {
   }
   return card;
 }
+function buildGeneratedVideoCard(entry, videos) {
+  const card = el("div", "tool-card generated-image-card" + (entry.status === "error" ? " error" : " completed"));
+  if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
+  const head = el("div", "tool-card-head");
+  head.append(el("span", "t-dot"));
+  head.append(el("span", "t-name", prettyToolName(entry.name)));
+  head.append(el("span", "t-badge", "Generated video"));
+  card.append(head);
+  const gallery = el("div", "gen-videos");
+  const saved = [];
+  videos.forEach(src => {
+    const figure = el("figure");
+    const video = document.createElement("video");
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = src;
+    video.setAttribute("playsinline", "");
+    figure.append(video);
+    const open = el("a", "gen-video-open", "Open");
+    open.target = "_blank";
+    open.rel = "noopener";
+    open.href = src;
+    figure.append(open);
+    gallery.append(figure);
+    if (src.startsWith("/api/chat/")) {
+      const name = decodeURIComponent(src.split("/").pop() || "video");
+      if (!saved.some(item => item.name === name)) saved.push({ name, href: src });
+    }
+  });
+  card.append(gallery);
+  if (saved.length) {
+    const row = el("div", "gen-saved");
+    row.append(el("span", "gen-saved-note", "Saved to Files"));
+    saved.forEach(item => {
+      const link = document.createElement("a");
+      link.href = item.href;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = item.name;
+      row.append(link);
+    });
+    card.append(row);
+  }
+  return card;
+}
 function upsertToolCard(container, entry, fileHref) {
   if (!container || !entry || typeof entry.name !== "string") return null;
   const id = String(entry.activity_id || "");
@@ -1462,9 +1532,10 @@ function upsertToolCard(container, entry, fileHref) {
   if (id) card.dataset.activity = id;
   const place = () => { existing ? existing.replaceWith(card) : container.append(card); };
   // The generation finished: run the placeholder's bar to 100%, then
-  // reveal the picture in its place — 1% → 100% → the image.
+  // reveal the picture or clip in its place — 1% → 100% → the media.
   if (existing && existing.classList.contains("generating-card")
-      && Array.isArray(entry.images) && entry.images.length) {
+      && ((Array.isArray(entry.images) && entry.images.length)
+          || (Array.isArray(entry.videos) && entry.videos.length))) {
     const fill = existing.querySelector(".gen-progress-fill");
     const label = existing.querySelector(".gen-progress-label");
     if (fill && label) {
@@ -1635,6 +1706,13 @@ async function sendChat() {
             }
           });
         }
+        if (Array.isArray(event.videos)) {
+          event.videos.forEach(src => {
+            if (typeof src === "string" && !S.chatVideos.includes(src)) {
+              S.chatVideos.push(src);
+            }
+          });
+        }
       } else if (event.type === "files") {
         S.chatFiles = event.files || [];
         S.chatPreviewToken = event.preview_token || null;
@@ -1714,6 +1792,12 @@ function isImagePath(path) {
   return lowered.startsWith("images/") ||
     /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/.test(lowered);
 }
+function isVideoPath(path) {
+  if (typeof path !== "string") return false;
+  const lowered = path.toLowerCase();
+  return lowered.startsWith("videos/") ||
+    /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/.test(lowered);
+}
 function filePathOf(file) {
   // The Files API answers {path, bytes} objects; be robust to the
   // plain-string shape too.
@@ -1744,7 +1828,8 @@ function renderChatFilesSheet() {
     if (!path) return;
     const row = el("div", "file-row");
     // Generated pictures list with a thumbnail so the image itself is
-    // visible right in the Files tab.
+    // visible right in the Files tab; generated videos list a compact
+    // player instead.
     if (isImagePath(path)) {
       const thumb = document.createElement("img");
       thumb.className = "f-thumb";
@@ -1754,6 +1839,15 @@ function renderChatFilesSheet() {
       row.append(thumb);
       const name = el("span", "f-name", path + (fileBytesOf(file) !== null ? " · " + fileBytesOf(file) + " bytes" : ""));
       row.append(name);
+    } else if (isVideoPath(path)) {
+      const player = document.createElement("video");
+      player.className = "f-thumb-video";
+      player.controls = true;
+      player.preload = "metadata";
+      player.setAttribute("playsinline", "");
+      player.src = chatFileHref(path);
+      row.append(player);
+      row.append(el("span", "f-name", path + (fileBytesOf(file) !== null ? " · " + fileBytesOf(file) + " bytes" : "")));
     } else {
       row.append(el("span", "f-name", path + (fileBytesOf(file) !== null ? " · " + fileBytesOf(file) + " bytes" : "")));
     }
@@ -1767,6 +1861,7 @@ function renderChatFilesSheet() {
     body.append(row);
   });
   appendImagesSection(body, S.chatImages);
+  appendVideosSection(body, S.chatVideos);
 }
 
 /* Generated images (an MCP image tool, for example) ride the tool
@@ -1787,6 +1882,26 @@ function appendImagesSection(body, images) {
     img.loading = "lazy";
     img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
     strip.append(img);
+  });
+  body.append(strip);
+}
+
+/* Generated videos (an MCP video tool) render their players in the
+   Files sheet — the clip plays right in the sheet. */
+function appendVideosSection(body, videos) {
+  const list = (videos || []).filter(src => typeof src === "string");
+  if (!list.length) return;
+  const head = el("h3", "sheet-images-head", "Generated videos");
+  head.style.cssText = "font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:16px 0 10px;";
+  body.append(head);
+  const strip = el("div", "t-video-strip");
+  list.forEach(src => {
+    const video = document.createElement("video");
+    video.controls = true;
+    video.preload = "metadata";
+    video.setAttribute("playsinline", "");
+    video.src = src;
+    strip.append(video);
   });
   body.append(strip);
 }
@@ -1867,6 +1982,7 @@ async function refreshAgentState() {
   S.agentTodos = Array.isArray(state.todos) ? state.todos : [];
   S.agentFiles = Array.isArray(state.files) ? state.files : [];
   S.agentImages = [];
+  S.agentVideos = [];
   (Array.isArray(state.events) ? state.events : []).forEach(stored => {
     // Stored events wrap their fields under "payload".
     const payload = (stored && stored.payload) || {};
@@ -1874,6 +1990,13 @@ async function refreshAgentState() {
       payload.images.forEach(src => {
         if (typeof src === "string" && !S.agentImages.includes(src)) {
           S.agentImages.push(src);
+        }
+      });
+    }
+    if (Array.isArray(payload.videos)) {
+      payload.videos.forEach(src => {
+        if (typeof src === "string" && !S.agentVideos.includes(src)) {
+          S.agentVideos.push(src);
         }
       });
     }
@@ -2135,6 +2258,13 @@ function handleAgentEvent(ev, agent_id) {
           }
         });
       }
+      if (Array.isArray(ev.videos)) {
+        ev.videos.forEach(src => {
+          if (typeof src === "string" && !S.agentVideos.includes(src)) {
+            S.agentVideos.push(src);
+          }
+        });
+      }
       scroll();
       return;
     }
@@ -2240,6 +2370,7 @@ function renderAgentFilesSheet() {
     } catch (e) { toast(e.message, true); }
   });
   appendImagesSection(body, S.agentImages);
+  appendVideosSection(body, S.agentVideos);
   body.append(el("p", "hint", "Checked files are the ones the agent can read and edit on its next run."), save);
 }
 
