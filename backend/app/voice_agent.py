@@ -156,8 +156,10 @@ async def voice_agent_ws(websocket: WebSocket):
             ping_interval=20,
             ping_timeout=20,
         ) as dg_ws:
-            # 1. Wait for Deepgram Welcome and forward it
-            welcome = await dg_ws.recv()
+            # 1. Wait for Deepgram Welcome and forward it — with a
+            #    timeout, so a stalled upstream never hangs the phone's
+            #    voice session in "Connecting…" forever.
+            welcome = await asyncio.wait_for(dg_ws.recv(), timeout=20)
             if isinstance(welcome, str):
                 await websocket.send_text(welcome)
 
@@ -165,9 +167,10 @@ async def voice_agent_ws(websocket: WebSocket):
             settings = build_settings(sample_rate=sample_rate, prompt=prompt)
             await dg_ws.send(json.dumps(settings))
 
-            # 3. Wait for SettingsApplied before streaming audio
+            # 3. Wait for SettingsApplied before streaming audio (same
+            #    timeout: Deepgram answers this in well under a second).
             while True:
-                raw_msg = await dg_ws.recv()
+                raw_msg = await asyncio.wait_for(dg_ws.recv(), timeout=20)
                 if isinstance(raw_msg, bytes):
                     await websocket.send_bytes(raw_msg)
                     continue
@@ -192,10 +195,13 @@ async def voice_agent_ws(websocket: WebSocket):
                         break
                     if msg["type"] == "websocket.disconnect":
                         break
-                    if msg.get("bytes") is not None:
-                        await dg_ws.send(msg["bytes"])
-                    elif msg.get("text") is not None:
-                        await dg_ws.send(msg["text"])
+                    try:
+                        if msg.get("bytes") is not None:
+                            await dg_ws.send(msg["bytes"])
+                        elif msg.get("text") is not None:
+                            await dg_ws.send(msg["text"])
+                    except websockets.exceptions.ConnectionClosed:
+                        break
 
             async def deepgram_to_browser():
                 try:
@@ -204,7 +210,13 @@ async def voice_agent_ws(websocket: WebSocket):
                             await websocket.send_bytes(msg)
                         else:
                             await websocket.send_text(msg)
-                except websockets.exceptions.ConnectionClosed:
+                except (
+                    websockets.exceptions.ConnectionClosed,
+                    WebSocketDisconnect,
+                    RuntimeError,
+                ):
+                    # Either end hung up: the other task is cancelled
+                    # below — this is a normal end of a voice session.
                     pass
 
             tasks = {
@@ -224,6 +236,13 @@ async def voice_agent_ws(websocket: WebSocket):
 
     except WebSocketDisconnect:
         pass
+    except asyncio.TimeoutError:
+        # Deepgram never completed the handshake: report it instead of
+        # hanging the browser's voice session forever.
+        await _send_error(
+            websocket,
+            "Voice service did not answer in time — try again in a moment.",
+        )
     except Exception as exc:
         logger.exception("Deepgram Voice Agent proxy failed")
         await _send_error(websocket, str(exc))

@@ -892,7 +892,10 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
             params["redirect_uri"], ["https://taut.twss.shop/api/auth/google/callback"]
         )
         self.assertEqual(params["access_type"], ["offline"])
-        self.assertEqual(params["prompt"], ["consent"])
+        # consent keeps the refresh token fresh, and select_account makes
+        # Google open the account picker — on phones the device's
+        # logged-in accounts appear instead of a fresh email form.
+        self.assertEqual(params["prompt"], ["consent select_account"])
         self.assertIn("gmail.readonly", params["scope"][0])
         # The state lands in the session for the callback to verify.
         state = request.session["google_oauth_state"]

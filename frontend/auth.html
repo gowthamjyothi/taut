@@ -247,6 +247,37 @@
 
         // Initial state: authentication is disabled.
         updateLoginButtons();
+
+        // ---- Mobile-friendly sign-in -----------------------------------
+        // Phones: the OAuth must run in the system browser (Chrome),
+        // where the device's logged-in Google/GitHub accounts live — an
+        // in-app window shows a fresh "enter your email" form instead.
+        // target="_blank" from an installed PWA / app WebView opens the
+        // system browser, and `return` brings the finished sign-in back
+        // to the mobile app instead of the desktop page.
+        (function mobileSignIn() {
+            const params = new URLSearchParams(location.search);
+            const returnTo = params.get("return") || "";
+            const safeReturn = /^\/[^\/\\:]*$/.test(returnTo) ? returnTo : "";
+            const isPhone =
+                matchMedia("(pointer: coarse)").matches ||
+                matchMedia("(display-mode: standalone)").matches ||
+                navigator.standalone === true;
+
+            [googleLogin, githubLogin].forEach(btn => {
+                if (safeReturn) {
+                    const url = new URL(btn.getAttribute("href"), location.origin);
+                    url.searchParams.set("return", safeReturn);
+                    btn.setAttribute("href", url.pathname + url.search);
+                }
+                if (isPhone) {
+                    // Same browser jar as the app on Android: the phone's
+                    // accounts appear, and the callback returns to /mobile.
+                    btn.setAttribute("target", "_blank");
+                    btn.setAttribute("rel", "noopener");
+                }
+            });
+        })();
     </script>
 
 </body>

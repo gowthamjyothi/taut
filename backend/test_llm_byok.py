@@ -828,7 +828,12 @@ class LaneNameTests(unittest.IsolatedAsyncioTestCase):
             result = server_module.get_agent_name(
                 _fake_request({"email": EMAIL}),
             )
-        self.assertEqual(result["agent_name"], server_module.llm.model)
+        # Without saved BYOK models the label is TAUT's configured model
+        # — or its "unknown" fallback when no model is configured in
+        # this environment (the server never labels a lane "None").
+        self.assertEqual(
+            result["agent_name"], server_module.llm.model or "unknown"
+        )
 
 
 def _fake_lane_manager():

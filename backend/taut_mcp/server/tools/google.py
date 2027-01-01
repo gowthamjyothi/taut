@@ -650,7 +650,11 @@ def build_google_auth_url(
         "scope": GOOGLE_SCOPE_STRING,
         "access_type": "offline",
         "include_granted_scopes": "true",
-        "prompt": "consent",
+        # consent keeps the refresh token fresh on every login, and
+        # select_account makes Google open the account picker first —
+        # on phones the device's already-logged-in Google accounts show
+        # as one-tap choices instead of a fresh "enter your email" form.
+        "prompt": "consent select_account",
         "state": state,
     }
     return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"

@@ -4733,6 +4733,65 @@
             return card;
         }
 
+        // A media-generation tool that is still running: the image's
+        // own placeholder — the size the picture will be — filling from
+        // 1% to 100% while it generates; the finished event runs the bar
+        // to 100% and the reveal takes its place.
+        const GEN_MEDIA_RE =
+            /(generate|create|make|edit|draw|paint|render|produce).{0,18}(image|photo|picture|avatar|logo|poster|banner|illustration|art|video|clip|movie)|(image|photo|picture|avatar|logo|poster|banner|illustration|art|video|clip|movie).{0,18}(generat|creat|edit|mak|paint|draw|render|produc)(ion|ing|or|er)\b|(flux|dall|sora|veo|midjourney|stable.?diff|diffusion|img2img|text2img|t2i|i2i)/i;
+        function isMediaGenTool(name)
+        {
+            return GEN_MEDIA_RE.test(String(name || ""));
+        }
+        function buildGeneratingCard(entry)
+        {
+            const video = /video|movie|clip|animation/i.test(String(entry.name || ""));
+            const card = document.createElement("div");
+            card.className = "tool-card generating-card";
+            const head = document.createElement("div");
+            head.className = "tool-card-head";
+            const dot = document.createElement("span");
+            dot.className = "tool-dot";
+            head.append(dot);
+            const label = document.createElement("span");
+            label.className = "tool-name";
+            label.textContent = String(entry.name)
+                .replace(/^mcp__/, "")
+                .replace(/__/g, " · ")
+                .replace(/_/g, " ");
+            head.append(label);
+            const badge = document.createElement("span");
+            badge.className = "generated-image-badge";
+            badge.textContent = video ? "Generating video" : "Generating image";
+            head.append(badge);
+            card.append(head);
+            const box = document.createElement("div");
+            box.className = "gen-progress";
+            const fill = document.createElement("div");
+            fill.className = "gen-progress-fill";
+            const text = document.createElement("div");
+            text.className = "gen-progress-label";
+            text.textContent = (video ? "Generating video… " : "Generating image… ") + "1%";
+            box.append(fill, text);
+            card.append(box);
+            const started = Date.now();
+            const tick = setInterval(() => {
+                if (!card.isConnected) { clearInterval(tick); return; }
+                // Quick early jumps, then a slow honest creep toward 97% —
+                // it only reads 100% when the result actually arrives.
+                const elapsed = (Date.now() - started) / 1000;
+                const target = Math.min(
+                    97, Math.round(1 + 24 * Math.log(1 + elapsed / 2))
+                );
+                if (target > Number(fill.dataset.pct || 0)) {
+                    fill.dataset.pct = target;
+                    fill.style.width = target + "%";
+                    text.textContent = (video ? "Generating video… " : "Generating image… ") + target + "%";
+                }
+            }, 200);
+            return card;
+        }
+
         function buildMcpToolCard(entry, context = {})
         {
             // A connected MCP server's tool. When it generated pictures
@@ -4792,6 +4851,19 @@
         function buildToolCard(entry, context = {}, keepIndex = 0)
         {
             if (!entry || typeof entry.name !== "string") return null;
+            // Any tool that generated pictures gets the gallery card —
+            // MCP image tools and anything else that returns images.
+            const generated = Array.isArray(entry.images)
+                ? entry.images.filter(src => typeof src === "string" && src)
+                : [];
+            if (generated.length) {
+                return buildGeneratedImageCard(entry, generated);
+            }
+            // Creating or editing an image/video while it runs: the
+            // animated 1% → 100% placeholder instead of nothing.
+            if (entry.status === "running" && isMediaGenTool(entry.name)) {
+                return buildGeneratingCard(entry);
+            }
             const kind = TOOL_CARD_KINDS[entry.name];
             const flow = TOOL_FLOWS[entry.name];
             if (!kind && !flow) {
@@ -4825,10 +4897,39 @@
                 ? Number(existing.dataset.sourceIndex) || 0
                 : 0;
             const card = buildToolCard(entry, context, keepIndex);
-            if (!card) return null;
+            if (!card) {
+                // Nothing renders for this update (an unknown tool
+                // without images) — a running placeholder must still go.
+                if (existing && existing.classList.contains("generating-card")) {
+                    existing.remove();
+                }
+                return null;
+            }
             if (activityId) card.dataset.activity = activityId;
-            if (existing) existing.replaceWith(card);
-            else container.append(card);
+            const place = () => {
+                if (existing) existing.replaceWith(card);
+                else container.append(card);
+            };
+            // The generation finished: run the placeholder's bar to
+            // 100%, then reveal the picture — 1% → 100% → the image.
+            if (existing
+                && existing.classList.contains("generating-card")
+                && Array.isArray(entry.images)
+                && entry.images.length) {
+                const fill = existing.querySelector(".gen-progress-fill");
+                const text = existing.querySelector(".gen-progress-label");
+                if (fill && text) {
+                    if (fill.dataset.timer) {
+                        clearTimeout(Number(fill.dataset.timer));
+                    }
+                    fill.dataset.pct = 100;
+                    fill.style.width = "100%";
+                    text.textContent = "Done — 100%";
+                    fill.dataset.timer = String(setTimeout(place, 380));
+                    return existing;
+                }
+            }
+            place();
             return card;
         }
 

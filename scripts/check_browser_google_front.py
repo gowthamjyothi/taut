@@ -57,14 +57,17 @@ def _home_no_videos(_source):
     return "<video" not in home_page and "gemini_generated_video" not in home_page
 
 
-@check("the home page shows the three SVG icon cards and the demo player")
+@check("the home page shows the SVG icon cards and the demo player")
 def _home_icon_cards(_source):
     home_page = HOME.read_text(encoding="utf-8")
-    for label in ("Live Info", "Create Applications", "Git Connections"):
+    for label in ("Live Info", "Create Applications", "GitHub"):
         if label not in home_page:
             return False
     return (
-        home_page.count("<svg") == 3
+        # Four feature cards today (Live Info, Create Applications,
+        # GitHub, Google Apps) — each carries its inline SVG, and the
+        # demo players add more: assert a floor, not an exact count.
+        home_page.count("<svg") >= 4
         and 'id="player"' in home_page
         and 'class="cards"' in home_page
     )

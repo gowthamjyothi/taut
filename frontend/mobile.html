@@ -228,6 +228,23 @@ a { color: var(--accent); text-decoration: none; }
 .tool-card .gen-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--dim); font-size: 11.5px; }
 .tool-card .gen-saved a { margin-top: 0; color: var(--accent); word-break: break-all; }
 
+/* Media generation in progress: a placeholder the size of the coming
+   image/video, its fill running 1% → 100% over a soft shimmer, the
+   finished card reveals the picture in the same spot. */
+.tool-card .gen-progress { position: relative; margin-top: 8px; aspect-ratio: 1 / 1; max-height: 300px; border-radius: 10px; border: 1px solid var(--line); overflow: hidden; background: #0b0b10; }
+.tool-card .gen-progress::before {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(110deg, transparent 25%, #ffffff0e 45%, #ffffff16 50%, #ffffff0e 55%, transparent 75%);
+  background-size: 250% 100%;
+  animation: gen-shimmer 1.7s linear infinite;
+}
+@keyframes gen-shimmer { 0% { background-position: 130% 0; } 100% { background-position: -130% 0; } }
+.tool-card .gen-progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 1%; background: linear-gradient(90deg, #4da6ff2e, #4da6ff55); border-right: 1px solid #4da6ff; transition: width .25s ease; }
+.tool-card .gen-progress-label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12.5px; color: #dfe3ea; text-shadow: 0 1px 8px #000c; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .tool-card .gen-progress::before { animation: none; }
+}
+
 /* Markdown pictures inside replies. */
 .markdown-body img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 10px; border: 1px solid var(--line); margin: 8px 0; }
 
@@ -483,7 +500,11 @@ a { color: var(--accent); text-decoration: none; }
   <h1>TAUT</h1>
   <p id="gateMsg">Sign in to use the TAUT mobile app. Your chats, agents and MCP servers are waiting.</p>
   <div class="gate-actions">
-    <a class="btn primary" href="/">Sign in</a>
+    <!-- Href is the fallback; the script below opens the sign-in in the
+         phone's system browser, where the device's Google/GitHub
+         accounts already live (no fresh "enter your email"), and the
+         finished sign-in returns to /mobile instead of the desktop. -->
+    <a class="btn primary" id="gateSignIn" href="/auth?return=%2Fmobile">Sign in</a>
     <button class="btn ghost" id="gateRetry">I have signed in — retry</button>
   </div>
   <p class="hint">After signing in, return to this page (taut.twss.shop/mobile).</p>
@@ -1320,6 +1341,43 @@ function renderCardResult(entry, fileHref) {
   wrap.textContent = String(result);
   return wrap;
 }
+/* A media-generation tool that is still running: the image's own
+   placeholder, the size the picture will be, filling from 1% to 100%
+   while it generates — the finished event runs the bar to 100% and the
+   reveal takes its place (never 100% while still working). */
+const GEN_MEDIA_RE =
+  /(generate|create|make|edit|draw|paint|render|produce).{0,18}(image|photo|picture|avatar|logo|poster|banner|illustration|art|video|clip|movie)|(image|photo|picture|avatar|logo|poster|banner|illustration|art|video|clip|movie).{0,18}(generat|creat|edit|mak|paint|draw|render|produc)(ion|ing|or|er)\b|(flux|dall|sora|veo|midjourney|stable.?diff|diffusion|img2img|text2img|t2i|i2i)/i;
+function isMediaGenTool(name) { return GEN_MEDIA_RE.test(String(name || "")); }
+function buildGeneratingCard(entry) {
+  const video = /video|movie|clip|animation/i.test(String(entry.name || ""));
+  const card = el("div", "tool-card generating-card");
+  if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
+  const head = el("div", "tool-card-head");
+  head.append(el("span", "t-dot"));
+  head.append(el("span", "t-name", prettyToolName(entry.name)));
+  head.append(el("span", "t-badge", video ? "Generating video" : "Generating image"));
+  card.append(head);
+  const box = el("div", "gen-progress");
+  const fill = el("div", "gen-progress-fill");
+  const label = el("div", "gen-progress-label", (video ? "Generating video… " : "Generating image… ") + "1%");
+  box.append(fill, label);
+  card.append(box);
+  const started = Date.now();
+  const tick = setInterval(() => {
+    if (!card.isConnected) { clearInterval(tick); return; }
+    // Honest pacing: quick early jumps, then a slow honest creep toward
+    // 97% — it only reads 100% when the result actually arrives.
+    const elapsed = (Date.now() - started) / 1000;
+    const target = Math.min(97, Math.round(1 + 24 * Math.log(1 + elapsed / 2)));
+    if (target > Number(fill.dataset.pct || 0)) {
+      fill.dataset.pct = target;
+      fill.style.width = target + "%";
+      label.textContent = (video ? "Generating video… " : "Generating image… ") + target + "%";
+    }
+  }, 200);
+  return card;
+}
+
 function buildToolCard(entry, fileHref) {
   // A tool run that generated pictures renders the picture itself as
   // the card — big, in the chat — plus the file it was saved as.
@@ -1327,6 +1385,11 @@ function buildToolCard(entry, fileHref) {
     ? entry.images.filter(src => typeof src === "string" && src)
     : [];
   if (genImages.length) return buildGeneratedImageCard(entry, genImages);
+  // Creating or editing an image/video while it runs: the animated
+  // placeholder instead of an empty tool card.
+  if (entry.status === "running" && isMediaGenTool(entry.name)) {
+    return buildGeneratingCard(entry);
+  }
   const card = el("div", "tool-card" + (entry.status === "error" ? " error" : entry.status === "completed" ? " completed" : ""));
   if (entry.activity_id) card.dataset.activity = String(entry.activity_id);
   const head = el("div", "tool-card-head");
@@ -1397,7 +1460,23 @@ function upsertToolCard(container, entry, fileHref) {
   const card = buildToolCard(entry, fileHref);
   if (!card) return null;
   if (id) card.dataset.activity = id;
-  if (existing) existing.replaceWith(card); else container.append(card);
+  const place = () => { existing ? existing.replaceWith(card) : container.append(card); };
+  // The generation finished: run the placeholder's bar to 100%, then
+  // reveal the picture in its place — 1% → 100% → the image.
+  if (existing && existing.classList.contains("generating-card")
+      && Array.isArray(entry.images) && entry.images.length) {
+    const fill = existing.querySelector(".gen-progress-fill");
+    const label = existing.querySelector(".gen-progress-label");
+    if (fill && label) {
+      if (fill.dataset.timer) { clearTimeout(Number(fill.dataset.timer)); }
+      fill.dataset.pct = 100;
+      fill.style.width = "100%";
+      label.textContent = "Done — 100%";
+      fill.dataset.timer = String(setTimeout(place, 380));
+      return existing;
+    }
+  }
+  place();
   return card;
 }
 
@@ -1537,7 +1616,7 @@ async function sendChat() {
         const bar = el("div", "google-connect-bar");
         bar.append(el("span", null, "Google is not connected — Gmail, Tasks and Calendar need a one-time sign-in."));
         const btn = el("button", "google-connect-button", "Connect Google");
-        btn.addEventListener("click", () => window.open("/api/auth/google", "_blank", "noopener"));
+        btn.addEventListener("click", () => window.open("/api/auth/google?return=%2Fmobile", "_blank", "noopener"));
         bar.append(btn);
         assistantMessage.before(bar);
         noteStatus("Connect Google to enable its tools.");
@@ -2193,7 +2272,11 @@ async function renderPluginsSheet() {
     }
     if (plugin.auth && plugin.auth.kind === "oauth") {
       const link = el("a", null, "Authorize " + (plugin.auth.provider || plugin.name) + " →");
-      link.href = (plugin.auth.authorize_path || "/github/app/authorize") + "?agent=" + encodeURIComponent(S.agentId || "");
+      // return=/mobile: the finished sign-in lands back in the mobile
+      // app (in this same browser jar), not the desktop agent page.
+      link.href = (plugin.auth.authorize_path || "/github/app/authorize")
+        + "?agent=" + encodeURIComponent(S.agentId || "")
+        + "&return=%2Fmobile";
       link.target = "_blank";
       link.rel = "noopener";
       main.append(link);
@@ -2428,12 +2511,25 @@ const voiceAgent = {
   ready: false,
   starting: false,
   lastUserText: "",
+  /* The user's own intent to run voice: survives the small hiccups
+     (a dropped network socket reconnects instead of silently dying),
+     and is cleared only by an explicit stop or a fatal error. */
+  userIntent: false,
+  reconnectTries: 0,
+  reconnectDelay: 1000,
+  reconnectTimer: null,
+  /* When "Taut" was heard bare (no command): the next utterance —
+     even without the wake word — is the command, for 12 s. */
+  awaitingCommand: 0,
 
   async start() {
     if (this.active || this.starting) return;
     this.starting = true;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    this.userIntent = true;
     try {
       if (!S.voiceAgentAvailable) {
+        this.userIntent = false;
         toast("Voice is not configured on the server (DEEPGRAM_API_KEY)", true);
         return;
       }
@@ -2443,7 +2539,11 @@ const voiceAgent = {
       });
       const AC = window.AudioContext || window.webkitAudioContext;
       this.inputCtx = new AC();
-      this.outputCtx = new AC({ sampleRate: 24000 });
+      // The agent's voice comes back as 24 kHz linear16. Most contexts
+      // accept that rate; the ones that refuse get their own rate and
+      // the player resamples (no chipmunk).
+      try { this.outputCtx = new AC({ sampleRate: 24000 }); }
+      catch (e) { this.outputCtx = new AC(); }
       await this.inputCtx.resume();
       await this.outputCtx.resume();
 
@@ -2454,6 +2554,15 @@ const voiceAgent = {
       );
       this.ws.binaryType = "arraybuffer";
 
+      const sendChunk = buf => {
+        if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try { this.ws.send(buf); } catch (err) { /* closing */ }
+        }
+      };
+
+      // Mic capture: AudioWorklet where available (all modern
+      // browsers), with a ScriptProcessor fallback for the older
+      // Android WebViews the app runs in — voice must work everywhere.
       const workletSrc = `
         class PcmProcessor extends AudioWorkletProcessor {
           constructor() {
@@ -2478,28 +2587,51 @@ const voiceAgent = {
         }
         registerProcessor("pcm-processor", PcmProcessor);
       `;
-      const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: "application/javascript" }));
-      await this.inputCtx.audioWorklet.addModule(blobUrl);
-      URL.revokeObjectURL(blobUrl);
-
       const source = this.inputCtx.createMediaStreamSource(this.micStream);
-      this.workletNode = new AudioWorkletNode(this.inputCtx, "pcm-processor");
-      this.workletNode.port.onmessage = e => {
-        if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
-          try { this.ws.send(e.data); } catch (err) { /* closing */ }
-        }
-      };
-      source.connect(this.workletNode);
       this.source = source;
+      let usedWorklet = false;
+      if (this.inputCtx.audioWorklet && typeof this.inputCtx.audioWorklet.addModule === "function") {
+        try {
+          const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: "application/javascript" }));
+          await this.inputCtx.audioWorklet.addModule(blobUrl);
+          URL.revokeObjectURL(blobUrl);
+          this.workletNode = new AudioWorkletNode(this.inputCtx, "pcm-processor");
+          this.workletNode.port.onmessage = e => sendChunk(e.data);
+          usedWorklet = true;
+        } catch (e) { usedWorklet = false; }
+      }
+      if (!usedWorklet) {
+        // Older Android WebView: deprecated ScriptProcessor, same PCM.
+        const node = this.inputCtx.createScriptProcessor
+          ? this.inputCtx.createScriptProcessor(2048, 1, 1)
+          : null;
+        if (!node) throw new Error("This browser cannot capture audio");
+        let buf = new Int16Array(2048);
+        let offset = 0;
+        node.onaudioprocess = ev => {
+          const ch = ev.inputBuffer.getChannelData(0);
+          for (let i = 0; i < ch.length; i++) {
+            const s = Math.max(-1, Math.min(1, ch[i]));
+            buf[offset++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+            if (offset === buf.length) {
+              sendChunk(buf.buffer.slice(0));
+              offset = 0;
+            }
+          }
+        };
+        this.workletNode = node;
+      }
+      source.connect(this.workletNode);
 
       this.ws.onmessage = e => this.onMessage(e);
-      this.ws.onclose = () => { if (this.active) this.stop(); };
-      this.ws.onerror = () => {};
+      this.ws.onclose = () => this.onClosed();
+      this.ws.onerror = () => { /* onclose follows with the details */ };
       this.active = true;
       this.ready = false;
       updateWakeChips();
       hudSet("armed", "Listening for “Taut”…");
     } catch (e) {
+      this.userIntent = false;
       await this.stop();
       hudSet("error", e.message || "Microphone unavailable");
       toast("Voice: " + (e.message || "allow the microphone and try again"), true);
@@ -2508,18 +2640,63 @@ const voiceAgent = {
     }
   },
 
+  /* A dropped socket is not the user's problem: while they want voice,
+     reconnect with a small backoff instead of going silently deaf. */
+  onClosed() {
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    if (!this.active) return;
+    this.active = false;
+    this.ready = false;
+    this.teardownAudio();
+    if (!this.userIntent) { updateWakeChips(); hudSet(null); return; }
+    this.reconnectTries += 1;
+    if (this.reconnectTries > 6) {
+      this.userIntent = false;
+      updateWakeChips();
+      hudSet(null);
+      toast("Voice: connection lost — tap the mic to restart", true);
+      return;
+    }
+    this.reconnectDelay = Math.min(8000, Math.round(this.reconnectDelay * 1.6));
+    hudSet("armed", "Reconnecting…");
+    updateWakeChips();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.start();
+    }, this.reconnectDelay);
+  },
+
   async stop() {
+    this.userIntent = false;
+    this.reconnectTries = 0;
+    this.reconnectDelay = 1000;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    await this.suspend();
+  },
+
+  /* Pause without forgetting the user's intent (a hidden tab: the mic
+     must not listen in the background, but coming back resumes). */
+  async suspend() {
     this.active = false;
     this.ready = false;
     this.stopPlayback();
-    if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
+    this.teardownAudio();
+    updateWakeChips();
+    hudSet(null);
+  },
+
+  teardownAudio() {
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
+      try { this.ws.close(); } catch (e) {}
+      this.ws = null;
+    }
     if (this.workletNode) { try { this.workletNode.disconnect(); } catch (e) {} this.workletNode = null; }
     if (this.source) { try { this.source.disconnect(); } catch (e) {} this.source = null; }
     if (this.micStream) { try { this.micStream.getTracks().forEach(t => t.stop()); } catch (e) {} this.micStream = null; }
     if (this.inputCtx) { try { this.inputCtx.close(); } catch (e) {} this.inputCtx = null; }
     if (this.outputCtx) { try { this.outputCtx.close(); } catch (e) {} this.outputCtx = null; }
-    updateWakeChips();
-    hudSet(null);
   },
 
   stopPlayback() {
@@ -2535,9 +2712,27 @@ const voiceAgent = {
     const sampleCount = Math.floor(buffer.byteLength / 2);
     if (!sampleCount) return;
     const pcm16 = new Int16Array(buffer, 0, sampleCount);
-    const floats = new Float32Array(sampleCount);
-    for (let i = 0; i < sampleCount; i++) floats[i] = pcm16[i] / 0x8000;
-    const audioBuf = this.outputCtx.createBuffer(1, sampleCount, 24000);
+    const rate = this.outputCtx.sampleRate || 24000;
+    let floats;
+    if (Math.abs(rate - 24000) < 1) {
+      floats = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) floats[i] = pcm16[i] / 0x8000;
+    } else {
+      // This context refused 24 kHz: resample the agent's voice to its
+      // real rate instead of playing it fast (chipmunked).
+      const outCount = Math.max(1, Math.floor(sampleCount * rate / 24000));
+      floats = new Float32Array(outCount);
+      const step = sampleCount > 1 ? (sampleCount - 1) / (outCount - 1 || 1) : 0;
+      for (let i = 0; i < outCount; i++) {
+        const pos = i * step;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const a = pcm16[idx] / 0x8000;
+        const b = pcm16[Math.min(sampleCount - 1, idx + 1)] / 0x8000;
+        floats[i] = a + (b - a) * frac;
+      }
+    }
+    const audioBuf = this.outputCtx.createBuffer(1, floats.length, rate);
     audioBuf.copyToChannel(floats, 0);
     const src = this.outputCtx.createBufferSource();
     src.buffer = audioBuf;
@@ -2566,6 +2761,9 @@ const voiceAgent = {
     switch (msg.type) {
       case "SettingsApplied":
         this.ready = true;
+        // Healthy again: the next hiccup starts over with a short wait.
+        this.reconnectTries = 0;
+        this.reconnectDelay = 1000;
         hudSet("capture", "Listening — say “Taut” then your command");
         return;
       case "UserStartedSpeaking":
@@ -2577,14 +2775,20 @@ const voiceAgent = {
         if (msg.role === "user") {
           this.lastUserText = content;
           const parsed = extractWakeCommand(content);
-          if (parsed.wake) {
+          const awaiting = this.awaitingCommand
+            && (Date.now() - this.awaitingCommand) < 12000;
+          const heard = parsed.wake || awaiting;
+          if (heard) {
             buzz([70, 50, 70]);
-            if (parsed.command) {
+            this.awaitingCommand = 0;
+            const command = parsed.command || (awaiting ? content.trim() : "");
+            if (command) {
               // Hands-free: TAUT's own LLM executes the command and
               // the reply is injected back for Deepgram to speak.
-              hudSet("transcribing", "Heard: “" + parsed.command.slice(0, 40) + "”");
-              deliverTranscript(parsed.command, { forceSend: true });
+              hudSet("transcribing", "Heard: “" + command.slice(0, 40) + "”");
+              deliverTranscript(command, { forceSend: true });
             } else {
+              this.awaitingCommand = Date.now();
               hudSet("capture", "Yes? Speak your command…");
             }
           }
@@ -2592,6 +2796,9 @@ const voiceAgent = {
         return;
       }
       case "Error":
+        // Fatal (bad settings, out of credit): reconnecting cannot
+        // help, so stop cleanly instead of looping.
+        this.userIntent = false;
         toast("Voice: " + (msg.description || "the voice agent failed"), true);
         this.stop();
         return;
@@ -2649,12 +2856,13 @@ function deliverTranscript(text, opts) {
 }
 
 /* Pause the always-on session when the tab is hidden (mic + credits),
-   resume it when the tab returns. */
+   resume it when the tab returns — without forgetting that the user
+   wanted voice on. */
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     if (voiceAgent.active) {
       voiceAgent.wasArmed = true;
-      voiceAgent.stop();
+      voiceAgent.suspend();
     }
   } else if (voiceAgent.wasArmed) {
     voiceAgent.wasArmed = false;
@@ -2850,7 +3058,23 @@ function bind() {
   });
 
   // gate
-  $("gateRetry").addEventListener("click", () => location.reload());
+  $("gateRetry").addEventListener("click", () => {
+    checkGateSignIn();
+  });
+  $("gateSignIn").addEventListener("click", e => {
+    // On phones the sign-in must run in the system browser, where the
+    // device's Google/GitHub accounts live — an in-app window shows a
+    // fresh "enter your email" form and Chrome hijacks the redirect.
+    const inBrowser =
+      matchMedia("(display-mode: standalone)").matches ||
+      navigator.standalone === true ||
+      matchMedia("(pointer: coarse)").matches;
+    if (inBrowser) {
+      e.preventDefault();
+      window.open("/auth?return=%2Fmobile", "_blank", "noopener");
+    }
+    // Desktop: the plain link navigates within this tab, as before.
+  });
 
   // voice HUD tap = stop the voice session
   $("voiceHud").addEventListener("click", () => {
@@ -2880,8 +3104,44 @@ async function boot() {
   } catch (e) {}
   if (!me) {
     $("gate").hidden = false;
+    watchForSignIn();
     return;
   }
+  startApp(me);
+}
+
+/* After the sign-in opens in the system browser the user comes back to
+   the app: the session cookie is already in this jar (the phone's
+   browser and the installed PWA share it), so a quick recheck — the
+   moment the app becomes visible again, and a light poll while the
+   gate is up — notices the login instantly instead of "after some
+   time" or a manual retry. */
+let gateWatchTimer = null;
+async function checkGateSignIn() {
+  try {
+    const res = await fetch("/api/me", { cache: "no-store" });
+    if (!res.ok) return;
+    const me = await res.json();
+    if (!me || !me.email) return;
+    stopWatchingForSignIn();
+    $("gate").hidden = true;
+    startApp(me);
+  } catch (e) { /* offline for a moment — the next poll tries again */ }
+}
+function watchForSignIn() {
+  if (gateWatchTimer) return;
+  gateWatchTimer = setInterval(checkGateSignIn, 2500);
+  document.addEventListener("visibilitychange", onGateVisibility);
+}
+function stopWatchingForSignIn() {
+  if (gateWatchTimer) { clearInterval(gateWatchTimer); gateWatchTimer = null; }
+  document.removeEventListener("visibilitychange", onGateVisibility);
+}
+function onGateVisibility() {
+  if (!document.hidden) checkGateSignIn();
+}
+
+function startApp(me) {
   S.me = me;
   $("gate").hidden = true;
   $("app").hidden = false;

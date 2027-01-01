@@ -3826,6 +3826,61 @@ main {
     font-size: 13px;
 }
 
+/* Media generation in progress: a placeholder the size of the coming
+   image/video, its fill running 1% -> 100% over a soft shimmer; the
+   finished card reveals the picture in the same spot. */
+.generating-card .gen-progress {
+    position: relative;
+    margin-top: 8px;
+    aspect-ratio: 1 / 1;
+    max-height: 380px;
+    border-radius: 10px;
+    border: 1px solid #3d3d3d;
+    overflow: hidden;
+    background: #161616;
+}
+
+.generating-card .gen-progress::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 25%, #ffffff0e 45%, #ffffff16 50%, #ffffff0e 55%, transparent 75%);
+    background-size: 250% 100%;
+    animation: gen-shimmer 1.7s linear infinite;
+}
+
+@keyframes gen-shimmer {
+    0% { background-position: 130% 0; }
+    100% { background-position: -130% 0; }
+}
+
+.generating-card .gen-progress-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 1%;
+    background: linear-gradient(90deg, #4da6ff2e, #4da6ff55);
+    border-right: 1px solid #4da6ff;
+    transition: width 0.25s ease;
+}
+
+.generating-card .gen-progress-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    color: #dfe3ea;
+    text-shadow: 0 1px 8px #000c;
+    text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .generating-card .gen-progress::before { animation: none; }
+}
+
 .generated-image-card .tool-card-head {
     display: flex;
     align-items: center;

@@ -24,7 +24,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from fastapi import FastAPI, HTTPException, Request, File, UploadFile
+from fastapi import FastAPI, HTTPException, Query, Request, File, UploadFile
 import asyncio
 import base64
 import hashlib
@@ -37,6 +37,7 @@ import re
 import secrets
 import time
 import zipfile
+from urllib.parse import quote
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Literal
@@ -1559,11 +1560,48 @@ app.add_middleware(
     allow_headers=["*"],  # Allows all headers
 )
 
+# --- Mobile-friendly OAuth return paths -------------------------------
+# The mobile app opens the Google/GitHub sign-ins in the phone's system
+# browser (where the device's logged-in accounts live). After the OAuth
+# callback the user must land back in the mobile app — not on the desktop
+# page — so every sign-in start accepts a `return` path it replays at the
+# end. Only same-site relative paths are allowed: no "//host", no scheme,
+# nothing outside the app.
+def _safe_return_path(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    if not raw.startswith("/") or raw.startswith("//"):
+        return None
+    if any(ch in raw for ch in (":", "\\")):
+        return None
+    if len(raw) > 128:
+        return None
+    return raw
+
+
 @app.get("/")
 async def home(request: Request):
     if not request.session.get("email"):
         return FileResponse(FRONTEND_DIR / "auth.html")
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/auth")
+async def auth_page(
+    request: Request,
+    return_to: str = Query("", alias="return"),
+):
+    """The sign-in page, always at one URL.
+
+    The mobile app's gate opens ``/auth?return=/mobile`` in the system
+    browser: the phone's Google/GitHub accounts are right there in that
+    browser, so the sign-in shows them instead of a fresh email form.
+    If this browser is already signed in, skip straight to the return
+    page — usually the mobile app.
+    """
+    if request.session.get("email"):
+        return RedirectResponse(_safe_return_path(return_to) or "/")
+    return FileResponse(FRONTEND_DIR / "auth.html")
 
 # The embedded home page: index.html shows it in an iframe and listens for
 # its postMessage({taut: "chat"|"agent", prompt}) so the New Chat, New
@@ -3906,7 +3944,13 @@ async def manage_shared_browser_tabs(req: BrowserTabsRequest, request: Request):
 
 
 @app.get("/api/github")
-async def github_login():
+async def github_login(
+    request: Request, return_to: str = Query("", alias="return")
+):
+    # Where to land after the OAuth dance: the mobile app asks for
+    # "/mobile" so a phone sign-in returns to the mobile app instead of
+    # the desktop site.
+    request.session["github_return"] = _safe_return_path(return_to)
     return RedirectResponse(
         "https://github.com/login/oauth/authorize"
         "?client_id={}".format(CLIENT_ID)
@@ -4008,7 +4052,9 @@ async def github_callback(code: str, request: Request):
     # Google account.
     request.session["provider"] = "github"
 
-    return RedirectResponse("/")
+    return RedirectResponse(
+        request.session.pop("github_return", None) or "/"
+    )
 
 
 # --- Login with Google ------------------------------------------------------
@@ -4152,7 +4198,9 @@ def _auth_error_page(
 
 
 @app.get("/api/auth/google")
-async def google_login(request: Request):
+async def google_login(
+    request: Request, return_to: str = Query("", alias="return")
+):
     config = _google_env_config()
     if config is None:
         # A browser (or the mobile app's WebView) lands here after
@@ -4170,6 +4218,9 @@ async def google_login(request: Request):
     redirect_uri = _google_redirect_uri(request)
     request.session["google_oauth_state"] = state
     request.session["google_redirect_uri"] = redirect_uri
+    # The mobile app passes return=/mobile so the finished sign-in lands
+    # back in the mobile app, not on the desktop page.
+    request.session["auth_return"] = _safe_return_path(return_to)
     return RedirectResponse(
         build_google_auth_url(config[0], redirect_uri, state)
     )
@@ -4241,7 +4292,11 @@ async def google_callback(request: Request, code: str, state: str = ""):
     # Tasks / Calendar tools, so the gate needs this on the session.
     request.session["provider"] = "google"
 
-    return RedirectResponse("/")
+    # Back to where the sign-in started — the mobile app when the phone
+    # began it, the desktop page otherwise.
+    return RedirectResponse(
+        request.session.pop("auth_return", None) or "/"
+    )
 
 
 async def _clear_browser_sessions():
@@ -4489,13 +4544,22 @@ def _github_app_request_redirect_uri(request: Request) -> str:
 
 @app.get("/github/app/authorize")
 async def github_app_authorize(
-    request: Request, agent: str | None = None, retry: bool = False
+    request: Request,
+    agent: str | None = None,
+    retry: bool = False,
+    return_to: str = Query("", alias="return"),
 ):
     state = github_app.generate_state(retry)
     redirect_uri = _github_app_request_redirect_uri(request)
     request.session["github_app_state"] = state
     request.session["github_app_redirect_uri"] = redirect_uri
-    if agent and re.fullmatch(github_app.AGENT_ID_PATTERN, agent):
+    # The mobile app passes return=/mobile so the finished sign-in lands
+    # back in the mobile app instead of the desktop agent page; the
+    # desktop keeps its /agent/{id} return.
+    mobile_return = _safe_return_path(return_to)
+    if mobile_return:
+        request.session["github_app_return"] = mobile_return
+    elif agent and re.fullmatch(github_app.AGENT_ID_PATTERN, agent):
         request.session["github_app_return"] = f"/agent/{agent}"
     else:
         request.session.pop("github_app_return", None)
@@ -4519,14 +4583,14 @@ def _github_app_start_authorize(
     it makes the authorize route mint a retry state so the next mismatch
     stops instead of bouncing the user through GitHub forever.
     """
-    agent = _github_app_agent_from_return(
-        request.session.get("github_app_return")
-    )
-    if not agent:
-        request.session.pop("github_app_return", None)
+    stored_return = request.session.get("github_app_return")
+    agent = _github_app_agent_from_return(stored_return)
     params = []
     if agent:
         params.append(f"agent={agent}")
+    elif isinstance(stored_return, str) and _safe_return_path(stored_return):
+        # A mobile return path (/mobile) survives the retry too.
+        params.append(f"return={quote(stored_return, safe='')}")
     if retry:
         params.append("retry=1")
     suffix = "?" + "&".join(params) if params else ""
