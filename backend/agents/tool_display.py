@@ -13,6 +13,8 @@ page.
 
 from __future__ import annotations
 
+import re
+
 MAX_TEXT_CHARS = 160
 MAX_BODY_CHARS = 600
 MAX_SNIPPET_CHARS = 200
@@ -166,3 +168,112 @@ def _search_result(result: dict) -> dict | None:
         "query": _bounded_text(result.get("query"), MAX_TEXT_CHARS),
         "sources": sources,
     }
+
+
+# --- Generated images from tool results ---------------------------------
+#
+# MCP servers can answer a tool call with generated pictures: either as
+# MCP image content items (base64 + mimeType, collected by
+# mcp_client.call_tool into result["images"]) or as URLs inside the
+# structured payload (image_url, images, art, ...). These surface the
+# pictures in the chat tool cards and the Files tab instead of losing
+# them inside a truncated text summary.
+
+MAX_TOOL_IMAGES = 4
+MAX_IMAGE_BASE64_CHARS = 3_000_000  # ~2.2 MB binary per picture
+
+_IMAGE_URL_KEY_RE = re.compile(
+    r"^(image|images?_?url|art|art_url|picture|photo|illustration|thumbnail)s?$",
+    re.IGNORECASE,
+)
+
+
+def _valid_image_url(url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    url = url.strip()
+    if not url.startswith(("http://", "https://", "data:image/")):
+        return False
+    return len(url) <= MAX_URL_CHARS
+
+
+def _image_from_value(value) -> str | None:
+    """One image source (an http(s)/data URL) from a structured value."""
+    if isinstance(value, str) and _valid_image_url(value):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("url", "image_url", "src", "data"):
+            url = value.get(key)
+            if isinstance(url, str) and _valid_image_url(url):
+                return url.strip()
+    return None
+
+
+def images_from_mcp_content(content_items) -> list[dict[str, str]]:
+    """Base64 image content items from a raw MCP CallToolResult.
+
+    Shared by the MCP client (chat lane) and the agent harness (its own
+    MCP session): each item becomes {data, mimeType} for
+    extract_tool_images to normalize.
+    """
+    collected: list[dict[str, str]] = []
+    for content in content_items or []:
+        if getattr(content, "type", "") != "image":
+            continue
+        data = (getattr(content, "data", "") or "").strip()
+        if not data or len(data) > MAX_IMAGE_BASE64_CHARS:
+            continue
+        collected.append({
+            "data": data,
+            "mimeType": getattr(content, "mimeType", None) or "image/png",
+        })
+    return collected
+
+
+def extract_tool_images(result) -> list[str]:
+    """Image sources from a tool result, for inline chat rendering.
+
+    Returns a list of renderable sources — data URLs for base64 image
+    content items, plain URLs for hosted pictures — capped in count and
+    size so one event never floods the stream. Empty when the tool
+    produced no pictures.
+    """
+    if not isinstance(result, dict) or "error" in result:
+        return []
+    sources: list[str] = []
+
+    # Base64 image content items from the MCP client.
+    for image in result.get("images") or []:
+        if not isinstance(image, dict):
+            continue
+        data = str(image.get("data") or "").strip()
+        if not data or len(data) > MAX_IMAGE_BASE64_CHARS:
+            continue
+        mime = str(image.get("mimeType") or "image/png")
+        sources.append(f"data:{mime};base64,{data}")
+
+    # URLs inside the structured payload.
+    structured = result.get("structured")
+    if isinstance(structured, dict):
+        for key, value in structured.items():
+            if not _IMAGE_URL_KEY_RE.match(str(key)):
+                continue
+            if isinstance(value, list):
+                for item in value:
+                    src = _image_from_value(item)
+                    if src:
+                        sources.append(src)
+            else:
+                src = _image_from_value(value)
+                if src:
+                    sources.append(src)
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for src in sources:
+        if src not in seen:
+            seen.add(src)
+            unique.append(src)
+        if len(unique) >= MAX_TOOL_IMAGES:
+            break
+    return unique

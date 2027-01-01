@@ -35,7 +35,12 @@ from agents.context import (
 )
 from agents.browser_service import browser_service
 from agents.planner import AgentPlanner, AgentPlanningError
-from agents.tool_display import summarize_tool_args, summarize_tool_result
+from agents.tool_display import (
+    extract_tool_images,
+    images_from_mcp_content,
+    summarize_tool_args,
+    summarize_tool_result,
+)
 from app.github_app import catalog_plugin_ids
 from agents.local_preview import LocalPreviewError, LocalPreviewManager
 from agents.storage import WorkspaceStorage, WorkspaceStorageError
@@ -1751,6 +1756,18 @@ class AgentManager:
                     result_summary = summarize_tool_result(tool_name, structured)
                     if result_summary:
                         finished_activity["result"] = result_summary
+                    # Generated pictures (an MCP image tool, for example)
+                    # render in the agent window's tool cards too.
+                    tool_images = extract_tool_images({
+                        "images": images_from_mcp_content(
+                            getattr(result, "content", []) or []
+                        ),
+                        "structured": structured
+                        if isinstance(structured, dict)
+                        else None,
+                    })
+                    if tool_images:
+                        finished_activity["images"] = tool_images
                 await emit_event(finished_activity)
                 return outcome
 

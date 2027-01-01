@@ -112,6 +112,23 @@ a { color: var(--accent); text-decoration: none; }
 .view { position: absolute; inset: 0; display: none; flex-direction: column; }
 .view.active { display: flex; }
 
+/* ---------- Home (the website's home, mobile) ---------- */
+.home-hero { text-align: center; padding: 26px 4px 8px; }
+.home-logo { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.home-logo svg { width: 38px; height: 38px; color: #fff; flex: none; }
+.home-logo h1 { font-size: 34px; letter-spacing: .12em; font-weight: 700; }
+.home-sub { color: var(--dim); font-size: 14.5px; max-width: 34ch; margin: 10px auto 18px; line-height: 1.55; }
+.home-acts { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.home-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 22px 0 6px; }
+.home-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px 13px; color: var(--dim); font-size: 12.5px; line-height: 1.45; }
+.home-card svg { display: block; width: 100%; height: 56px; margin-bottom: 10px; }
+.home-card b { display: block; color: #fff; font-size: 14.5px; margin-bottom: 3px; }
+.ex-section { margin-top: 24px; }
+.ex-section h3 { font-size: 19px; margin-bottom: 2px; }
+.ex-section h4 { color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; margin: 18px 0 10px; }
+.ex-pill { display: block; width: 100%; text-align: left; background: #050507; color: #cfcfd8; border: 1px dashed #3d3d46; border-radius: 14px; padding: 11px 13px; font-size: 13.5px; margin-bottom: 8px; }
+.ex-pill:active { border-color: #fff; color: #fff; }
+
 /* ---------- Lists ---------- */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 12px 96px; }
 .list-head {
@@ -194,6 +211,9 @@ a { color: var(--accent); text-decoration: none; }
 .tool-card .t-args { color: var(--dim); font-size: 12px; margin-top: 4px; word-break: break-word; }
 .tool-card .t-result { color: #b9b9c2; font-size: 12.5px; margin-top: 6px; word-break: break-word; }
 .tool-card a { display: inline-block; margin-top: 6px; font-size: 12.5px; }
+.tool-card .t-images { display: flex; gap: 8px; overflow-x: auto; margin-top: 8px; padding-bottom: 4px; }
+.tool-card .t-images img { height: 110px; border-radius: 10px; border: 1px solid var(--line); flex: none; cursor: zoom-in; }
+.sheet-body .t-images img { height: 130px; }
 
 /* ask_user card */
 .ask-user-card {
@@ -472,6 +492,69 @@ a { color: var(--accent); text-decoration: none; }
 
   <main id="main">
 
+    <!-- ===== Home (the website's home, mobile) ===== -->
+    <section class="view" id="view-home">
+      <div class="scroll">
+        <div class="home-hero">
+          <div class="home-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M2 14Q12 6 22 14"/><circle cx="2" cy="14" r="1.8" fill="currentColor"/><circle cx="22" cy="14" r="1.8" fill="currentColor"/></svg>
+            <h1>TAUT</h1>
+          </div>
+          <p class="home-sub">One place to chat with live web info, build apps with agents, push them to GitHub and work with your Google apps.</p>
+          <div class="home-acts">
+            <button class="btn primary" id="homeNewChat">＋ New Chat</button>
+            <button class="btn" id="homeNewAgent">＋ New Agent</button>
+          </div>
+        </div>
+
+        <div class="home-cards">
+          <div class="home-card">
+            <svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="60" cy="30" r="22"/><ellipse cx="60" cy="30" rx="10" ry="22"/><path d="M38 30h44"/></svg>
+            <b>Live Info</b><span>Answers from the web, in chat.</span>
+          </div>
+          <div class="home-card">
+            <svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><rect x="28" y="8" width="64" height="44" rx="4"/><path d="M28 19h64M50 29l-8 7 8 7M70 29l8 7-8 7"/></svg>
+            <b>Create Applications</b><span>Agents plan, build and hand you the files.</span>
+          </div>
+          <div class="home-card">
+            <svg viewBox="0 0 120 60" fill="none" stroke="#eee" stroke-width="1.5" aria-hidden="true"><circle cx="40" cy="14" r="6"/><circle cx="40" cy="46" r="6"/><circle cx="80" cy="22" r="6"/><path d="M40 20v20M80 28c0 12-24 8-35 14"/></svg>
+            <b>GitHub</b><span>Commit and push finished work.</span>
+          </div>
+          <div class="home-card">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+            <b>Google Apps</b><span>Mail, Calendar, Tasks, Drive, Docs, Sheets and Slides.</span>
+          </div>
+        </div>
+
+        <div class="ex-section">
+          <h3>Try an example</h3>
+          <h4>Chats</h4>
+          <div class="ex-pills" data-kind="chat">
+            <button class="ex-pill">Search the web for the latest AI news and summarize the top stories</button>
+            <button class="ex-pill">Build a small HTML contact form with styling and give me the files</button>
+            <button class="ex-pill">Find live weather for Hyderabad and write a short report</button>
+          </div>
+          <h4>Agents</h4>
+          <div class="ex-pills" data-kind="agent">
+            <button class="ex-pill">Plan and build a simple portfolio website I can preview</button>
+            <button class="ex-pill">Create a small to-do app with HTML, CSS, and JavaScript</button>
+          </div>
+          <h4>Google and GitHub</h4>
+          <div class="ex-pills" data-kind="chat">
+            <button class="ex-pill">Send an email to my friend seeking a new badminton racket for his birthday, and write it warmly</button>
+            <button class="ex-pill">Create a calendar event for my online exam tomorrow at 3 PM and give it a reminder</button>
+            <button class="ex-pill">Add a task to my Google Tasks list to practise badminton this weekend</button>
+            <button class="ex-pill">List my upcoming Google Calendar events and my open Google Tasks, then summarize my week</button>
+            <button class="ex-pill">Find my latest project report in Google Drive and summarize it</button>
+            <button class="ex-pill">Write meeting notes in a new Google Doc</button>
+            <button class="ex-pill">Make a Google Sheet to track my monthly study hours</button>
+            <button class="ex-pill">Create a 5-slide Google Slides deck about my project</button>
+            <button class="ex-pill">Push my latest project files to a GitHub repository</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ===== Chats list ===== -->
     <section class="view" id="view-chats">
       <div class="scroll">
@@ -579,39 +662,20 @@ a { color: var(--accent); text-decoration: none; }
         </div>
 
         <div class="settings-card">
-          <h3>Voice · Sarvam saaras:v4</h3>
-          <div class="field">
-            <label for="setKey">Sarvam API key</label>
-            <input type="password" id="setKey" placeholder="sk_…" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="setMode">Speech → text mode</label>
-            <select id="setMode">
-              <option value="transcribe">Transcribe — keep the spoken language</option>
-              <option value="translate">Translate — speech to English</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="setWakeEngine">Wake word engine (“say Taut”)</label>
-            <select id="setWakeEngine">
-              <option value="cloud">Sarvam cloud — your API listens for “Taut” (default)</option>
-              <option value="auto">Auto — free on-device engine first, Sarvam fallback</option>
-            </select>
-          </div>
+          <h3>Voice · Deepgram</h3>
           <div class="setting-row">
             <div><div class="sr-label">Auto-send after transcription</div><div class="sr-sub">The LLM answers the spoken command immediately</div></div>
             <button class="switch" id="setAutosend" role="switch" aria-label="Auto-send"></button>
           </div>
           <div class="setting-row">
-            <div><div class="sr-label">Speak replies</div><div class="sr-sub">The phone reads the LLM’s answer aloud</div></div>
+            <div><div class="sr-label">Speak replies</div><div class="sr-sub">TAUT’s answers are spoken back to you</div></div>
             <button class="switch" id="setSpeak" role="switch" aria-label="Speak replies"></button>
           </div>
           <p class="hint" id="voiceKeyStatus" style="margin-top:8px"></p>
           <div style="display:flex;gap:8px;margin-top:12px">
-            <button class="btn primary" id="saveVoiceBtn">Save voice settings</button>
-            <button class="btn" id="testMicBtn">Test mic</button>
+            <button class="btn primary" id="testMicBtn">Talk to TAUT</button>
           </div>
-          <p class="hint" style="margin-top:10px">Say “<b>Taut</b>” (works with “tot”, “tout”, “taught”, टॉट) to wake the app, then speak your command. The transcript lands in the composer — and is sent automatically when auto-send is on. Auto mode uses the browser’s built-in speech engine to listen for the wake word (free); if unavailable it falls back to Sarvam chunks. Get a key at <a href="https://dashboard.sarvam.ai" target="_blank" rel="noopener">dashboard.sarvam.ai</a> — it stays in this device’s local storage and is only sent to Sarvam.</p>
+          <p class="hint" style="margin-top:10px">Say “<b>Taut</b>” (also recognized: “tot”, “tout”, “taught”, टॉट) and then your command — “Taut, write a goal to my friend” runs hands-free: the command goes to the chat or agent you have open, TAUT’s LLM executes it, and the reply is spoken back in the same Deepgram voice. Talking over the answer interrupts it. The DEEPGRAM_API_KEY stays on the server — nothing to type here.</p>
         </div>
 
         <div class="settings-card">
@@ -639,6 +703,10 @@ a { color: var(--accent); text-decoration: none; }
 
   <!-- ===== Tab bar ===== -->
   <nav id="tabbar">
+    <button class="tab-btn" data-tab="home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
+      <span>Home</span>
+    </button>
     <button class="tab-btn" data-tab="chats">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       <span>Chats</span>
@@ -823,6 +891,7 @@ const S = {
   chatStreaming: false,
   chatEffort: "low",
   chatFiles: [],
+  chatImages: [],
   chatPreviewToken: null,
   agentId: null,
   agentName: "Agent",
@@ -830,26 +899,20 @@ const S = {
   agentEffort: "medium",
   agentTodos: [],
   agentFiles: [],
+  agentImages: [],
   agentSelected: [],
   agentPlugins: [],
   agentSeen: 0,
   mcp: [],
-  serverSarvamKey: "",
+  voiceAgentAvailable: false,
   pendingShare: null,
 };
 const EFFORTS = ["low", "medium", "high", "max"];
 
 /* ---------------- settings (voice) ---------------- */
-// No hardcoded key: this file is served from a public repository, so
-// the Sarvam key is entered once per device in Settings → Voice (it
-// stays in the phone's local storage and is only sent to Sarvam).
-const DEFAULT_SARVAM_KEY = "";
 const settings = {
-  sarvamKey: "",
-  sttMode: "transcribe",
   autoSend: true,
   speakReplies: true,
-  wakeEngine: "cloud",
 };
 function loadSettings() {
   try {
@@ -864,12 +927,12 @@ function saveSettings() {
 /* ============================================================
    ROUTER
    ============================================================ */
-const VIEWS = ["chats", "chat", "agents", "agent", "mcp", "settings"];
+const VIEWS = ["home", "chats", "chat", "agents", "agent", "mcp", "settings"];
 function navigate(hash) { location.hash = hash; }
 function parseRoute() {
-  const h = (location.hash || "#/chats").replace(/^#\/?/, "");
+  const h = (location.hash || "#/home").replace(/^#\/?/, "");
   const parts = h.split("/").filter(Boolean);
-  if (!parts.length) return { name: "chats", id: null };
+  if (!parts.length) return { name: "home", id: null };
   if (parts[0] === "chat" && parts[1]) return { name: "chat", id: parts[1] };
   if (parts[0] === "agent" && parts[1]) return { name: "agent", id: parts[1] };
   if (VIEWS.includes(parts[0])) return { name: parts[0], id: null };
@@ -885,7 +948,7 @@ function applyRoute() {
   $("actionFiles").hidden = route.name !== "chat";
   $("actionPlugins").hidden = route.name !== "agent";
   $("actionShare").hidden = !detail;
-  let tab = "chats";
+  let tab = "home";
   if (route.name === "chat" || route.name === "chats") tab = "chats";
   if (route.name === "agent" || route.name === "agents") tab = "agents";
   if (route.name === "mcp") tab = "mcp";
@@ -903,6 +966,7 @@ function applyRoute() {
   } else {
     $("view-" + route.name).classList.add("active");
     $("viewTitle").textContent =
+      route.name === "home" ? "TAUT" :
       route.name === "chats" ? "Chats" :
       route.name === "agents" ? "Agents" :
       route.name === "mcp" ? "MCP servers" : "Settings";
@@ -977,6 +1041,7 @@ async function newChat() {
   await res.json();
   S.chatId = chat_id;
   S.chatFiles = [];
+  S.chatImages = [];
   S.chatPreviewToken = null;
   $("chatMessages").replaceChildren();
   navigate("#/chat/" + chat_id);
@@ -1009,13 +1074,24 @@ async function ensureChat() {
 async function openChat(chat_id) {
   S.chatId = chat_id;
   S.chatFiles = [];
+  S.chatImages = [];
   S.chatPreviewToken = null;
   $("chatMessages").replaceChildren();
   const res = await api("/api/get_chat/" + encodeURIComponent(chat_id), { err: "Could not load this chat" });
   const data = await res.json();
   const entries = data.messages || [];
   const box = $("chatMessages");
-  entries.forEach(entry => appendHistoryEntry(box, entry));
+  entries.forEach(entry => {
+    appendHistoryEntry(box, entry);
+    // Pictures a tool generated earlier surface again in the Files tab.
+    if (entry.role === "tool" && Array.isArray(entry.images)) {
+      entry.images.forEach(src => {
+        if (typeof src === "string" && !S.chatImages.includes(src)) {
+          S.chatImages.push(src);
+        }
+      });
+    }
+  });
   const meta = S.chats.find(c => c.chat_id === chat_id);
   $("viewTitle").textContent = (meta && meta.chat_name) || "Chat";
   loadChatFiles().catch(() => {});
@@ -1091,9 +1167,12 @@ function stripForSpeech(text) {
 }
 function speakReply(text) {
   if (!settings.speakReplies) return;
-  if (!("speechSynthesis" in window)) return;
   const spoken = stripForSpeech(text).slice(0, 800);
   if (!spoken) return;
+  // The hands-free loop speaks through Deepgram's voice (the same one
+  // talking to you); typed usage falls back to the device engine.
+  if (voiceAgent.active && voiceAgent.injectSpeak(spoken)) return;
+  if (!("speechSynthesis" in window)) return;
   try {
     const utter = new SpeechSynthesisUtterance(spoken);
     utter.lang = navigator.language || "en-US";
@@ -1121,6 +1200,23 @@ function buildToolCard(entry, fileHref) {
   const argsLine = entry.args || entry.target || "";
   if (argsLine) card.append(el("div", "t-args", argsLine));
   if (entry.result) card.append(el("div", "t-result", entry.result));
+  // Generated pictures the tool returned (an MCP image tool, for
+  // example) render right in the card — both live and on reload.
+  const images = Array.isArray(entry.images)
+    ? entry.images.filter(src => typeof src === "string")
+    : [];
+  if (images.length) {
+    const strip = el("div", "t-images");
+    images.forEach(src => {
+      const img = document.createElement("img");
+      img.src = src;
+      img.alt = "Generated image";
+      img.loading = "lazy";
+      img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
+      strip.append(img);
+    });
+    card.append(strip);
+  }
   // File tools: offer the built file as a download when the result names one.
   if (fileHref && /file/i.test(String(entry.name)) && entry.status !== "error") {
     const match = String(entry.result || "").match(/[\w./-]+\.\w{1,6}/);
@@ -1294,6 +1390,13 @@ async function sendChat() {
       } else if (event.type === "tool_activity") {
         const card = upsertToolCard(cards, event, chatFileHref);
         if (card) { cards.hidden = false; scrollChatBottom(); }
+        if (Array.isArray(event.images)) {
+          event.images.forEach(src => {
+            if (typeof src === "string" && !S.chatImages.includes(src)) {
+              S.chatImages.push(src);
+            }
+          });
+        }
       } else if (event.type === "files") {
         S.chatFiles = event.files || [];
         S.chatPreviewToken = event.preview_token || null;
@@ -1392,6 +1495,29 @@ function renderChatFilesSheet() {
     row.append(dl);
     body.append(row);
   });
+  appendImagesSection(body, S.chatImages);
+}
+
+/* Generated images (an MCP image tool, for example) ride the tool
+   events; they render inline in the chat cards and get their own
+   gallery in the Files tab of the chat or agent. */
+function appendImagesSection(body, images) {
+  const list = (images || []).filter(src => typeof src === "string");
+  if (!list.length) return;
+  const head = el("h3", "sheet-images-head", "Generated images");
+  head.style.cssText = "font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:16px 0 10px;";
+  body.append(head);
+  const strip = el("div", "t-images");
+  strip.style.cssText = "display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;";
+  list.forEach(src => {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "Generated image";
+    img.loading = "lazy";
+    img.addEventListener("click", () => window.open(src, "_blank", "noopener"));
+    strip.append(img);
+  });
+  body.append(strip);
 }
 async function uploadChatFiles(fileList) {
   if (!S.chatId || !fileList.length) return;
@@ -1469,6 +1595,18 @@ async function refreshAgentState() {
   S.agentName = state.agent_name || "Agent";
   S.agentTodos = Array.isArray(state.todos) ? state.todos : [];
   S.agentFiles = Array.isArray(state.files) ? state.files : [];
+  S.agentImages = [];
+  (Array.isArray(state.events) ? state.events : []).forEach(stored => {
+    // Stored events wrap their fields under "payload".
+    const payload = (stored && stored.payload) || {};
+    if (Array.isArray(payload.images)) {
+      payload.images.forEach(src => {
+        if (typeof src === "string" && !S.agentImages.includes(src)) {
+          S.agentImages.push(src);
+        }
+      });
+    }
+  });
   S.agentSelected = Array.isArray(state.selected_files) ? state.selected_files : [];
   S.agentPlugins = Array.isArray(state.plugins) ? state.plugins : [];
   S.agentConv = Array.isArray(state.messages) ? state.messages : [];
@@ -1719,6 +1857,13 @@ function handleAgentEvent(ev, agent_id) {
       let cards = box.querySelector(".tool-cards:last-of-type");
       if (!cards) { cards = el("div", "tool-cards"); box.append(cards); }
       upsertToolCard(cards, ev, agentFileHref);
+      if (Array.isArray(ev.images)) {
+        ev.images.forEach(src => {
+          if (typeof src === "string" && !S.agentImages.includes(src)) {
+            S.agentImages.push(src);
+          }
+        });
+      }
       scroll();
       return;
     }
@@ -1823,6 +1968,7 @@ function renderAgentFilesSheet() {
       toast("Selection saved — the agent sees these files");
     } catch (e) { toast(e.message, true); }
   });
+  appendImagesSection(body, S.agentImages);
   body.append(el("p", "hint", "Checked files are the ones the agent can read and edit on its next run."), save);
 }
 
@@ -1966,16 +2112,25 @@ async function openShare() {
 }
 
 /* ============================================================
-   VOICE — Sarvam saaras:v4 speech-to-text
+   VOICE — the Deepgram Voice Agent, Alexa-style
    ============================================================
-   Two layers:
-   1. Wake word — say "Taut" to arm the mic. Preferred engine is
-      the browser's SpeechRecognition (free); when unavailable it
-      falls back to Sarvam chunk transcription (cloud mode).
-   2. Command capture — after the wake chime, the app records a
-      WAV (16 kHz mono), ends on silence, and transcribes it via
-      Sarvam saaras:v4. The transcript lands in the composer and
-      is sent automatically when auto-send is on.
+   One WebSocket (/ws/voice-agent, proxied server-side to
+   wss://agent.deepgram.com/v1/agent/converse with the server's
+   DEEPGRAM_API_KEY) carries the whole loop:
+
+   - the mic streams continuously (AudioWorklet, linear16 at the
+     device's real rate — the browser sends its rate so audio is
+     never chipmunked),
+   - the returned 24 kHz linear16 frames play as the agent's voice,
+   - "Taut, <command>" in the user transcript (ConversationText)
+     hands the command to TAUT's own chat/agent APIs — the LLM takes
+     over, the reply streams into the chat, and is spoken back
+     through the same Deepgram voice (InjectAgentSpeak),
+   - talking over the answer interrupts it instantly (UserStarted
+     Speaking clears buffered playback — barge-in, like Alexa).
+
+   The wake chip keeps the session open ("listening"); the mic button
+   starts the same session on demand.
    ============================================================ */
 
 const WAKE_LATIN = [
@@ -2014,10 +2169,9 @@ function containsWake(text) {
   return false;
 }
 
-/* People say the wake word and the command in one breath ("Taut, open
-   my chats"): when the transcript that triggered the wake already
-   carries the command, use it instead of waiting for a new recording
-   (which would hear nothing — the command was just spoken). */
+/* People say the wake word and the command in one breath ("Taut, write
+   a goal to my friend"): the rest of the triggering utterance is the
+   command. */
 const WAKE_RE = /\b(?:taut|tot|tout|taught|thought|thot|tote|tate|taat|tought)\b|टॉट|टौट|तौत|तोत/i;
 function extractWakeCommand(text) {
   const raw = String(text || "");
@@ -2029,146 +2183,9 @@ function extractWakeCommand(text) {
   return { wake: true, command: rest };
 }
 
-/* ---- WAV recorder: getUserMedia → ScriptProcessor → 16 kHz mono WAV ---- */
-class WavRecorder {
-  constructor() {
-    this.frames = [];
-    this.level = 0;
-    this.peak = 0;
-    this.onlevel = null;
-    this.ctx = null;
-    this.stream = null;
-  }
-  async start() {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    const AC = window.AudioContext || window.webkitAudioContext;
-    this.ctx = new AC();
-    const source = this.ctx.createMediaStreamSource(this.stream);
-    this.node = this.ctx.createScriptProcessor(4096, 1, 1);
-    this.frames = [];
-    this.level = 0;
-    this.peak = 0;
-    this.node.onaudioprocess = e => {
-      const data = e.inputBuffer.getChannelData(0);
-      this.frames.push(new Float32Array(data));
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-      this.level = Math.sqrt(sum / data.length);
-      if (this.level > this.peak) this.peak = this.level;
-      if (this.onlevel) this.onlevel(this.level);
-    };
-    // Route through a zero-gain node so the processor runs without echo.
-    const mute = this.ctx.createGain();
-    mute.gain.value = 0;
-    source.connect(this.node);
-    this.node.connect(mute);
-    mute.connect(this.ctx.destination);
-    this.source = source;
-    this.mute = mute;
-    if (this.ctx.state === "suspended") await this.ctx.resume();
-  }
-  stop() {
-    const sampleRate = this.ctx ? this.ctx.sampleRate : 48000;
-    const frames = this.frames;
-    const cleanup = () => {
-      try { if (this.node) this.node.onaudioprocess = null; } catch (e) {}
-      try { if (this.source) this.source.disconnect(); } catch (e) {}
-      try { if (this.node) this.node.disconnect(); } catch (e) {}
-      try { if (this.mute) this.mute.disconnect(); } catch (e) {}
-      try { if (this.ctx) this.ctx.close(); } catch (e) {}
-      try { if (this.stream) this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
-    };
-    cleanup();
-    return this.encodeWav(frames, sampleRate);
-  }
-  encodeWav(frames, inputRate) {
-    const targetRate = 16000;
-    let total = 0;
-    for (const f of frames) total += f.length;
-    if (!total) return new Blob([], { type: "audio/wav" });
-    const merged = new Float32Array(total);
-    let offset = 0;
-    for (const f of frames) { merged.set(f, offset); offset += f.length; }
-    const ratio = inputRate / targetRate;
-    const outLength = Math.max(1, Math.floor(merged.length / ratio));
-    const resampled = new Float32Array(outLength);
-    for (let i = 0; i < outLength; i++) {
-      const pos = i * ratio;
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const a = merged[idx] || 0;
-      const b = merged[idx + 1] !== undefined ? merged[idx + 1] : a;
-      resampled[i] = a + (b - a) * frac;
-    }
-    const pcm = new Int16Array(resampled.length);
-    for (let i = 0; i < resampled.length; i++) {
-      let v = Math.max(-1, Math.min(1, resampled[i]));
-      pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
-    }
-    const header = new ArrayBuffer(44);
-    const view = new DataView(header);
-    const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
-    writeStr(0, "RIFF");
-    view.setUint32(4, 36 + pcm.length * 2, true);
-    writeStr(8, "WAVE");
-    writeStr(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);        // PCM
-    view.setUint16(22, 1, true);        // mono
-    view.setUint32(24, targetRate, true);
-    view.setUint32(28, targetRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, "data");
-    view.setUint32(40, pcm.length * 2, true);
-    return new Blob([header, pcm.buffer], { type: "audio/wav" });
-  }
+function buzz(pattern) {
+  try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {}
 }
-
-/* ---- Sarvam REST: POST /speech-to-text (saaras:v4) ---- */
-async function sarvamTranscribe(blob, mode) {
-  const sarvamKey = settings.sarvamKey || S.serverSarvamKey;
-  if (!sarvamKey) {
-    throw new Error("No Sarvam key — paste one in Settings → Voice, or set SARVAM_API_KEY on the server");
-  }
-  const fd = new FormData();
-  fd.append("file", blob, "command.wav");
-  fd.append("model", "saaras:v4");
-  fd.append("mode", mode || settings.sttMode || "transcribe");
-  fd.append("language_code", "unknown");
-  fd.append("keyterms", JSON.stringify(["Taut", "taut", "Thought", "taught", "tot"]));
-  const res = await fetch("https://api.sarvam.ai/speech-to-text", {
-    method: "POST",
-    headers: { "api-subscription-key": sarvamKey },
-    body: fd,
-  });
-  if (!res.ok) {
-    let message = "Transcription failed (" + res.status + ")";
-    try {
-      const data = await res.json();
-      if (data && data.error && data.error.message) message = data.error.message;
-      else if (data && data.message) message = data.message;
-    } catch (e) {}
-    if (res.status === 401 || res.status === 403) message = "Sarvam rejected the API key — check it in Settings";
-    throw new Error(message);
-  }
-  const data = await res.json();
-  return String(data.transcript || "").trim();
-}
-
-/* ---- voice engine state ---- */
-const V = {
-  armed: false,          // wake listening on
-  capturing: false,      // command capture in progress
-  engine: null,          // "recognition" | "chunks"
-  looping: false,        // a cloud chunk loop is alive
-  rec: null,             // SpeechRecognition instance
-  recFails: 0,
-  wakeLock: null,
-  cancelFlag: false,
-};
 function hudSet(state, text) {
   const hud = $("voiceHud");
   if (!state) { hud.hidden = true; return; }
@@ -2178,294 +2195,225 @@ function hudSet(state, text) {
   $("voiceWave").hidden = state !== "capture";
 }
 function updateWakeChips() {
-  const label = "🎙 Wake word · " + (V.armed ? "on" : "off");
+  const on = voiceAgent.active;
+  const label = "🎙 Wake word · " + (on ? "on" : "off");
   $("chatWakeChip").textContent = label;
   $("agentWakeChip").textContent = label;
-  $("chatWakeChip").classList.toggle("on", V.armed);
-  $("agentWakeChip").classList.toggle("on", V.armed);
-}
-function chime(up) {
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AC();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = up ? 880 : 440;
-    gain.gain.value = 0.12;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    setTimeout(() => {
-      osc.frequency.setValueAtTime(up ? 1318 : 330, ctx.currentTime);
-    }, 110);
-    setTimeout(() => { osc.stop(); ctx.close(); }, 260);
-  } catch (e) {}
-}
-function buzz(pattern) {
-  try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {}
+  $("chatWakeChip").classList.toggle("on", on);
+  $("agentWakeChip").classList.toggle("on", on);
+  [$("chatMic"), $("agentMic")].forEach(b => b && b.classList.toggle("rec", on));
 }
 
-async function armWake() {
-  if (V.armed || V.capturing) return;
-  V.armed = true;
-  V.recFails = 0;
-  updateWakeChips();
-  try {
-    if (navigator.wakeLock) {
-      V.wakeLock = await navigator.wakeLock.request("screen");
-    }
-  } catch (e) {}
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const wantCloud = settings.wakeEngine === "cloud";
-  if (SR && !wantCloud) startRecognitionWake();
-  else startChunkWake();
-}
-function disarmWake() {
-  V.armed = false;
-  V.engine = null;
-  try { if (V.rec) { V.rec.onend = null; V.rec.onresult = null; V.rec.onerror = null; V.rec.stop(); } } catch (e) {}
-  V.rec = null;
-  try { if (V.wakeLock) V.wakeLock.release(); } catch (e) {}
-  V.wakeLock = null;
-  hudSet(null);
-  updateWakeChips();
-}
+/* --- The Deepgram voice session ------------------------------- */
+const voiceAgent = {
+  active: false,
+  ws: null,
+  micStream: null,
+  inputCtx: null,
+  outputCtx: null,
+  workletNode: null,
+  sources: [],
+  nextPlayTime: 0,
+  ready: false,
+  starting: false,
+  lastUserText: "",
 
-function startRecognitionWake() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { startChunkWake(); return; }
-  V.engine = "recognition";
-  const rec = new SR();
-  V.rec = rec;
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.lang = "en-IN";
-  rec.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const t = e.results[i][0] ? e.results[i][0].transcript : "";
-      if (containsWake(t)) { wakeTriggered(t); return; }
-    }
-  };
-  rec.onerror = e => {
-    if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) {
-      V.recFails += 1;
-      if (V.recFails >= 2) {
-        toast("On-device wake unavailable — switching to Sarvam cloud wake");
-        try { rec.stop(); } catch (err) {}
-        startChunkWake();
+  async start() {
+    if (this.active || this.starting) return;
+    this.starting = true;
+    try {
+      if (!S.voiceAgentAvailable) {
+        toast("Voice is not configured on the server (DEEPGRAM_API_KEY)", true);
+        return;
       }
-    }
-  };
-  rec.onend = () => {
-    if (V.armed && V.engine === "recognition" && !V.capturing) {
-      setTimeout(() => { try { rec.start(); } catch (e) {} }, 400);
-    }
-  };
-  try {
-    rec.start();
-    hudSet("armed", "Listening for “Taut”…");
-  } catch (e) {
-    startChunkWake();
-  }
-}
+      hudSet("armed", "Connecting…");
+      this.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.inputCtx = new AC();
+      this.outputCtx = new AC({ sampleRate: 24000 });
+      await this.inputCtx.resume();
+      await this.outputCtx.resume();
 
-async function startChunkWake() {
-  if (!V.armed || V.capturing || V.looping) return;
-  V.engine = "chunks";
-  V.looping = true;
-  let micFails = 0;
-  try {
-    hudSet("armed", "Listening for “Taut”…");
-    while (V.armed && V.engine === "chunks" && !V.capturing) {
-      const rec = new WavRecorder();
-      try {
-        await rec.start();
-        micFails = 0;
-        const begin = performance.now();
-        while (performance.now() - begin < 3200 && V.armed && !V.capturing) {
-          await sleep(150);
-        }
-        const blob = await Promise.resolve(rec.stop());
-        if (!V.armed || V.capturing) break;
-        // Silence costs nothing: a chunk with no voice activity is
-        // skipped before it can spend a Sarvam call (credits + rate
-        // limits are the wake loop's scarcest resource).
-        if (blob.size < 2000 || (rec.peak || 0) < 0.006) continue;
-        const text = await sarvamTranscribe(blob, "transcribe");
-        if (containsWake(text)) { wakeTriggered(text); return; }
-      } catch (e) {
-        try { rec.stop(); } catch (err) {}
-        const message = String(e.message || "");
-        if (message.indexOf("Sarvam key") >= 0 || message.includes("API key")) {
-          disarmWake();
-          hudSet("error", e.message);
-          toast(e.message, true);
-          return;
-        }
-        // A mic that never opens (permission denied, no hardware)
-        // must not leave the chip armed with nothing listening.
-        if (message.includes("permission") || message.includes("denied") ||
-            message.includes("getUserMedia") || message.includes("NotAllowedError")) {
-          micFails += 1;
-          if (micFails >= 3) {
-            disarmWake();
-            hudSet("error", "Microphone unavailable — check the app's mic permission");
-            toast("Microphone unavailable — allow mic access for the wake word", true);
-            return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      this.ws = new WebSocket(
+        proto + "//" + location.host +
+        "/ws/voice-agent?sample_rate=" + this.inputCtx.sampleRate
+      );
+      this.ws.binaryType = "arraybuffer";
+
+      const workletSrc = `
+        class PcmProcessor extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this.buf = new Int16Array(2048);
+            this.offset = 0;
+          }
+          process(inputs) {
+            const ch = inputs[0] && inputs[0][0];
+            if (!ch) return true;
+            for (let i = 0; i < ch.length; i++) {
+              const s = Math.max(-1, Math.min(1, ch[i]));
+              this.buf[this.offset++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              if (this.offset === this.buf.length) {
+                const out = this.buf.slice(0);
+                this.port.postMessage(out.buffer, [out.buffer]);
+                this.offset = 0;
+              }
+            }
+            return true;
           }
         }
-        // Rate limits (429) and network blips back off longer instead
-        // of hammering the API.
-        hudSet("error", "Wake: " + (e.message || "mic problem"));
-        await sleep(4000);
-        if (V.armed && !V.capturing) hudSet("armed", "Listening for “Taut”…");
-      }
-    }
-  } finally {
-    V.looping = false;
-  }
-}
+        registerProcessor("pcm-processor", PcmProcessor);
+      `;
+      const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: "application/javascript" }));
+      await this.inputCtx.audioWorklet.addModule(blobUrl);
+      URL.revokeObjectURL(blobUrl);
 
-function wakeTriggered(heard) {
-  if (V.capturing) return;
-  console.log("[taut] wake word detected:", heard);
-  if (V.engine === "recognition" && V.rec) {
-    try { V.rec.onend = null; V.rec.stop(); } catch (e) {}
-  }
-  const parsed = extractWakeCommand(heard);
-  if (parsed.command) {
-    // The command rode in with the wake word — hand it straight to
-    // the LLM (no second recording), then keep listening for "Taut".
-    buzz([70, 50, 70]);
-    chime(true);
-    hudSet("transcribing", "Heard you…");
-    deliverTranscript(parsed.command, { forceSend: true });
-    setTimeout(() => { hudSet(null); resumeWakeAfterCapture(); }, 600);
-    return;
-  }
-  buzz([70, 50, 70]);
-  chime(true);
-  captureCommand({ viaWake: true });
-}
-
-/* ---- command capture with silence-based end detection ---- */
-async function captureCommand(opts) {
-  opts = opts || {};
-  if (V.capturing) return;
-  V.capturing = true;
-  V.cancelFlag = false;
-  // The user interrupts a spoken reply by talking: stop it.
-  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
-  const micButtons = [$("chatMic"), $("agentMic")];
-  micButtons.forEach(b => b && b.classList.add("rec"));
-  hudSet("capture", opts.viaWake ? "Listening — speak your command" : "Listening…");
-  const rec = new WavRecorder();
-  const wave = $("voiceWave");
-  const bars = wave.querySelectorAll("i");
-  let speechStarted = false;
-  let lastVoiceAt = 0;
-  const SPEECH_ON = 0.013;
-  const SPEECH_OFF = 0.007;
-  const MAX_WAIT = 9000;
-  const MAX_LEN = 25000;
-  const SILENCE_MS = 1300;
-  rec.onlevel = level => {
-    const now = performance.now();
-    if (level > SPEECH_ON) {
-      if (!speechStarted) speechStarted = true;
-      lastVoiceAt = now;
-    }
-    const h = Math.max(15, Math.min(100, Math.round(level * 700)));
-    bars.forEach((b, i) => { b.style.height = (h * (0.6 + 0.4 * Math.sin(i + now / 90))) + "%"; });
-  };
-  let blob = null;
-  try {
-    await rec.start();
-    const begin = performance.now();
-    await new Promise(resolve => {
-      const tick = () => {
-        const now = performance.now();
-        if (V.cancelFlag) return resolve();
-        if (now - begin > MAX_LEN) return resolve();
-        if (!speechStarted && now - begin > MAX_WAIT) return resolve();
-        if (speechStarted && lastVoiceAt && now - lastVoiceAt > SILENCE_MS) return resolve();
-        setTimeout(tick, 120);
+      const source = this.inputCtx.createMediaStreamSource(this.micStream);
+      this.workletNode = new AudioWorkletNode(this.inputCtx, "pcm-processor");
+      this.workletNode.port.onmessage = e => {
+        if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try { this.ws.send(e.data); } catch (err) { /* closing */ }
+        }
       };
-      setTimeout(tick, 120);
-    });
-    blob = rec.stop();
-  } catch (e) {
-    try { rec.stop(); } catch (err) {}
-    V.capturing = false;
-    micButtons.forEach(b => b && b.classList.remove("rec"));
-    hudSet("error", e.message || "Microphone unavailable");
-    toast("Mic problem: " + (e.message || "permission denied"), true);
-    resumeWakeAfterCapture();
-    return;
-  }
-  if (!speechStarted) {
-    V.capturing = false;
-    micButtons.forEach(b => b && b.classList.remove("rec"));
-    if (opts.viaWake) {
-      hudSet(null);
-      toast("No speech detected");
-      resumeWakeAfterCapture();
-    } else {
-      hudSet(null);
-      toast("No speech detected — try again");
-    }
-    return;
-  }
-  hudSet("transcribing", "Transcribing…");
-  try {
-    const transcript = await sarvamTranscribe(blob, settings.sttMode);
-    if (!transcript) {
-      toast("Could not hear that clearly — try again");
-    } else {
-      deliverTranscript(transcript);
-    }
-  } catch (e) {
-    toast(e.message, true);
-  } finally {
-    V.capturing = false;
-    micButtons.forEach(b => b && b.classList.remove("rec"));
-    hudSet(null);
-    resumeWakeAfterCapture();
-  }
-}
-function resumeWakeAfterCapture() {
-  if (!V.armed) return;
-  if (V.engine === "recognition") {
-    setTimeout(() => {
-      if (V.armed && V.engine === "recognition" && !V.capturing && V.rec) {
-        try { V.rec.start(); } catch (e) {}
-        hudSet("armed", "Listening for “Taut”…");
-      }
-    }, 500);
-  } else if (V.engine === "chunks") {
-    // The chunk loop that caught the wake word has exited (it returns
-    // after triggering) — start a fresh one unless another is already
-    // running.
-    if (!V.looping) startChunkWake();
-  } else {
-    armWake();
-  }
-}
+      source.connect(this.workletNode);
+      this.source = source;
 
-/* ---- deliver the transcript into the right composer ---- */
+      this.ws.onmessage = e => this.onMessage(e);
+      this.ws.onclose = () => { if (this.active) this.stop(); };
+      this.ws.onerror = () => {};
+      this.active = true;
+      this.ready = false;
+      updateWakeChips();
+      hudSet("armed", "Listening for “Taut”…");
+    } catch (e) {
+      await this.stop();
+      hudSet("error", e.message || "Microphone unavailable");
+      toast("Voice: " + (e.message || "allow the microphone and try again"), true);
+    } finally {
+      this.starting = false;
+    }
+  },
+
+  async stop() {
+    this.active = false;
+    this.ready = false;
+    this.stopPlayback();
+    if (this.ws) { try { this.ws.close(); } catch (e) {} this.ws = null; }
+    if (this.workletNode) { try { this.workletNode.disconnect(); } catch (e) {} this.workletNode = null; }
+    if (this.source) { try { this.source.disconnect(); } catch (e) {} this.source = null; }
+    if (this.micStream) { try { this.micStream.getTracks().forEach(t => t.stop()); } catch (e) {} this.micStream = null; }
+    if (this.inputCtx) { try { this.inputCtx.close(); } catch (e) {} this.inputCtx = null; }
+    if (this.outputCtx) { try { this.outputCtx.close(); } catch (e) {} this.outputCtx = null; }
+    updateWakeChips();
+    hudSet(null);
+  },
+
+  stopPlayback() {
+    for (const s of this.sources) {
+      try { s.stop(); } catch (e) {}
+    }
+    this.sources = [];
+    this.nextPlayTime = 0;
+  },
+
+  playPcm24k(buffer) {
+    if (!this.outputCtx) return;
+    const sampleCount = Math.floor(buffer.byteLength / 2);
+    if (!sampleCount) return;
+    const pcm16 = new Int16Array(buffer, 0, sampleCount);
+    const floats = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) floats[i] = pcm16[i] / 0x8000;
+    const audioBuf = this.outputCtx.createBuffer(1, sampleCount, 24000);
+    audioBuf.copyToChannel(floats, 0);
+    const src = this.outputCtx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(this.outputCtx.destination);
+    const startAt = Math.max(this.outputCtx.currentTime, this.nextPlayTime);
+    src.start(startAt);
+    this.nextPlayTime = startAt + audioBuf.duration;
+    this.sources.push(src);
+    src.onended = () => {
+      this.sources = this.sources.filter(item => item !== src);
+    };
+  },
+
+  onMessage(e) {
+    if (e.data instanceof ArrayBuffer) {
+      this.playPcm24k(e.data);
+      return;
+    }
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (err) { return; }
+    this.handleEvent(msg);
+  },
+
+  handleEvent(msg) {
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "SettingsApplied":
+        this.ready = true;
+        hudSet("capture", "Listening — say “Taut” then your command");
+        return;
+      case "UserStartedSpeaking":
+        // Barge-in: the user talks over the answer — stop it instantly.
+        this.stopPlayback();
+        return;
+      case "ConversationText": {
+        const content = String(msg.content || "");
+        if (msg.role === "user") {
+          this.lastUserText = content;
+          const parsed = extractWakeCommand(content);
+          if (parsed.wake) {
+            buzz([70, 50, 70]);
+            if (parsed.command) {
+              // Hands-free: TAUT's own LLM executes the command and
+              // the reply is injected back for Deepgram to speak.
+              hudSet("transcribing", "Heard: “" + parsed.command.slice(0, 40) + "”");
+              deliverTranscript(parsed.command, { forceSend: true });
+            } else {
+              hudSet("capture", "Yes? Speak your command…");
+            }
+          }
+        }
+        return;
+      }
+      case "Error":
+        toast("Voice: " + (msg.description || "the voice agent failed"), true);
+        this.stop();
+        return;
+      default:
+        return;
+    }
+  },
+
+  /* Speak text through the Deepgram voice (the same one talking to
+     you) instead of the device's engine. */
+  injectSpeak(text) {
+    if (!this.active || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify({ type: "InjectAgentSpeak", text: String(text).slice(0, 1500) }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+};
+
+/* ---- deliver the transcript into the right lane ---- */
 function deliverTranscript(text, opts) {
   opts = opts || {};
   // A wake-word command is hands-free by definition: the LLM takes
   // over and answers without a tap, whatever the auto-send setting
-  // says (the manual 🎙 button still honors it).
+  // says (the manual mic still honors it).
   const forceSend = Boolean(opts.forceSend);
   const clean = text.replace(/^\s*(taut|tot|tout|taught|thought|thot|tote)[,.!?\s]+/i, "").trim() || text.trim();
   let mode = S.route.name === "agent" ? "agent" : "chat";
   if (mode === "agent" && !S.agentId) mode = "chat";
   if (mode === "chat") {
     if (!S.chatId) {
-      // no chat yet: create one, then fill the composer
       ensureChat().then(() => {
         $("chatInput").value = clean;
         autoGrow($("chatInput"));
@@ -2489,14 +2437,17 @@ function deliverTranscript(text, opts) {
   buzz(40);
 }
 
-/* pause cloud wake when the tab is hidden (saves credits + battery) */
+/* Pause the always-on session when the tab is hidden (mic + credits),
+   resume it when the tab returns. */
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (V.armed && V.engine === "chunks") {
-      V.engine = null; // loop exits; re-armed on return
+    if (voiceAgent.active) {
+      voiceAgent.wasArmed = true;
+      voiceAgent.stop();
     }
-  } else if (V.armed && !V.capturing && !V.engine) {
-    armWake();
+  } else if (voiceAgent.wasArmed) {
+    voiceAgent.wasArmed = false;
+    voiceAgent.start();
   }
 });
 
@@ -2506,27 +2457,14 @@ document.addEventListener("visibilitychange", () => {
 function renderSettingsView() {
   $("setEmail").textContent = (S.me && S.me.email) || "—";
   $("setProvider").textContent = (S.me && S.me.provider) || "—";
-  $("setKey").value = settings.sarvamKey || "";
-  $("setMode").value = settings.sttMode;
-  $("setWakeEngine").value = settings.wakeEngine;
   $("setAutosend").classList.toggle("on", Boolean(settings.autoSend));
   $("setSpeak").classList.toggle("on", Boolean(settings.speakReplies));
   const status = $("voiceKeyStatus");
   if (status) {
-    status.textContent = settings.sarvamKey
-      ? "Using the key stored on this phone."
-      : (S.serverSarvamKey
-          ? "Using the server's key (SARVAM_API_KEY) — nothing to type here."
-          : "No key yet — paste one above or set SARVAM_API_KEY on the server; voice needs it.");
+    status.textContent = S.voiceAgentAvailable
+      ? "Deepgram voice is configured on the server — nothing to type here."
+      : "Voice is not configured: set DEEPGRAM_API_KEY on the server (Render → Environment).";
   }
-}
-function saveVoiceSettings() {
-  settings.sarvamKey = $("setKey").value.trim() || DEFAULT_SARVAM_KEY;
-  settings.sttMode = $("setMode").value;
-  settings.wakeEngine = $("setWakeEngine").value;
-  saveSettings();
-  toast("Voice settings saved");
-  if (V.armed) { disarmWake(); armWake(); }
 }
 
 /* ============================================================
@@ -2548,6 +2486,36 @@ function bind() {
   document.querySelectorAll(".tab-btn").forEach(btn => {
     btn.addEventListener("click", () => navigate("#/" + btn.dataset.tab));
   });
+  // Home view: the website home's actions and example prompts. A pill
+  // creates the chat/agent and sends the prompt in one tap.
+  $("homeNewChat").addEventListener("click", () => newChat().catch(e => toast(e.message, true)));
+  $("homeNewAgent").addEventListener("click", () => newAgent().catch(e => toast(e.message, true)));
+  document.querySelectorAll(".ex-pills").forEach(group => {
+    group.querySelectorAll(".ex-pill").forEach(pill => {
+      pill.addEventListener("click", async () => {
+        const prompt = pill.textContent.trim();
+        try {
+          if (group.dataset.kind === "agent") {
+            const agent_id = uuid();
+            await api("/api/create_agent/" + encodeURIComponent(agent_id), { method: "POST", err: "Could not create agent" });
+            S.agents.unshift({ agent_id, agent_name: "New Agent" });
+            navigate("#/agent/" + encodeURIComponent(agent_id));
+            await openAgent(agent_id);
+            $("agentInput").value = prompt;
+            autoGrow($("agentInput"));
+            runAgent();
+          } else {
+            await newChat();
+            $("chatInput").value = prompt;
+            autoGrow($("chatInput"));
+            sendChat();
+          }
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+    });
+  });
   $("backBtn").addEventListener("click", () => {
     if (S.route.name === "chat") navigate("#/chats");
     else if (S.route.name === "agent") navigate("#/agents");
@@ -2567,15 +2535,16 @@ function bind() {
     e.target.value = "";
   });
   $("chatMic").addEventListener("click", () => {
-    if (V.capturing) { V.cancelFlag = true; return; }
-    captureCommand({ viaWake: false });
+    voiceAgent.active ? voiceAgent.stop() : voiceAgent.start();
   });
   $("chatEffortChip").addEventListener("click", () => {
     const idx = EFFORTS.indexOf(S.chatEffort);
     S.chatEffort = EFFORTS[(idx + 1) % EFFORTS.length];
     $("chatEffortChip").textContent = "⚡ Effort · " + S.chatEffort;
   });
-  $("chatWakeChip").addEventListener("click", () => { V.armed ? disarmWake() : armWake(); });
+  $("chatWakeChip").addEventListener("click", () => {
+    voiceAgent.active ? voiceAgent.stop() : voiceAgent.start();
+  });
 
   // agents
   $("newAgentBtn").addEventListener("click", () => newAgent().catch(e => toast(e.message, true)));
@@ -2598,15 +2567,16 @@ function bind() {
     openSheet("sheet-files");
   });
   $("agentMic").addEventListener("click", () => {
-    if (V.capturing) { V.cancelFlag = true; return; }
-    captureCommand({ viaWake: false });
+    voiceAgent.active ? voiceAgent.stop() : voiceAgent.start();
   });
   $("agentEffortChip").addEventListener("click", () => {
     const idx = EFFORTS.indexOf(S.agentEffort);
     S.agentEffort = EFFORTS[(idx + 1) % EFFORTS.length];
     $("agentEffortChip").textContent = "⚡ Effort · " + S.agentEffort;
   });
-  $("agentWakeChip").addEventListener("click", () => { V.armed ? disarmWake() : armWake(); });
+  $("agentWakeChip").addEventListener("click", () => {
+    voiceAgent.active ? voiceAgent.stop() : voiceAgent.start();
+  });
 
   // header actions
   $("actionFiles").addEventListener("click", () => {
@@ -2644,8 +2614,9 @@ function bind() {
     }
     saveSettings();
   });
-  $("saveVoiceBtn").addEventListener("click", saveVoiceSettings);
-  $("testMicBtn").addEventListener("click", () => captureCommand({ viaWake: false }));
+  $("testMicBtn").addEventListener("click", () => {
+    voiceAgent.active ? voiceAgent.stop() : voiceAgent.start();
+  });
   $("logoutBtn").addEventListener("click", async () => {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -2663,10 +2634,9 @@ function bind() {
   // gate
   $("gateRetry").addEventListener("click", () => location.reload());
 
-  // voice HUD tap = cancel capture / disarm
+  // voice HUD tap = stop the voice session
   $("voiceHud").addEventListener("click", () => {
-    if (V.capturing) V.cancelFlag = true;
-    else if (V.armed) disarmWake();
+    if (voiceAgent.active) voiceAgent.stop();
   });
 
   // delegated copy buttons on code blocks
@@ -2699,16 +2669,15 @@ async function boot() {
   $("app").hidden = false;
   $("accountChip").textContent = (me.user || me.email || "").split("@")[0];
   renderSettingsView();
-  // The server can carry the Sarvam key (SARVAM_API_KEY env var), so a
-  // fresh phone needs no setup for voice: /api/voice/config hands it
-  // to signed-in sessions. A key typed in Settings still wins.
+  // Whether the Deepgram Voice Agent is configured on the server:
+  // when it is, every phone gets the hands-free loop with zero setup.
   fetch("/api/voice/config").then(r => (r.ok ? r.json() : null)).then(d => {
-    if (d && d.sarvam_key) {
-      S.serverSarvamKey = d.sarvam_key;
+    if (d && d.voice_agent) {
+      S.voiceAgentAvailable = true;
       renderSettingsView();
     }
   }).catch(() => {});
-  if (!location.hash) location.hash = "#/chats";
+  if (!location.hash) location.hash = "#/home";
   applyRoute();
 }
 document.addEventListener("DOMContentLoaded", boot);

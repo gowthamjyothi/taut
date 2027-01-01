@@ -857,15 +857,21 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_login_requires_configuration(self):
+    async def test_login_without_configuration_renders_a_readable_page(self):
+        # The sign-in runs as a page navigation, so a missing OAuth client
+        # is answered with an HTML page (env vars to set + the redirect
+        # URI to register + a retry link), not raw JSON.
         request = self._request()
         with patch.dict(
             "os.environ", {"google_client_id": "", "google_client_secret": ""},
             clear=False,
         ):
-            with self.assertRaises(server_module.HTTPException) as raised:
-                await server_module.google_login(request)
-        self.assertEqual(raised.exception.status_code, 400)
+            response = await server_module.google_login(request)
+        self.assertEqual(response.status_code, 400)
+        body = response.body.decode()
+        self.assertIn("not configured", body)
+        self.assertIn("google_client_id", body)
+        self.assertIn("Try the sign-in again", body)
 
     async def test_login_redirects_to_google_with_state(self):
         request = self._request(session={})
@@ -892,13 +898,18 @@ class GoogleLoginRouteTests(unittest.IsolatedAsyncioTestCase):
         state = request.session["google_oauth_state"]
         self.assertEqual(params["state"], [state])
 
-    async def test_callback_rejects_state_mismatch(self):
+    async def test_callback_rejects_state_mismatch_with_a_readable_page(self):
+        # An expired/replayed sign-in state shows a retry page, not JSON.
         request = self._request(session={"google_oauth_state": "expected"})
         env = {"google_client_id": "cid", "google_client_secret": "csecret"}
         with patch.dict("os.environ", env, clear=False):
-            with self.assertRaises(server_module.HTTPException) as raised:
-                await server_module.google_callback(request, code="c", state="other")
-        self.assertEqual(raised.exception.status_code, 400)
+            response = await server_module.google_callback(
+                request, code="c", state="other"
+            )
+        self.assertEqual(response.status_code, 400)
+        body = response.body.decode()
+        self.assertIn("expired", body)
+        self.assertIn("Try the sign-in again", body)
 
     async def test_callback_signs_in_and_stores_tokens(self):
         session = {

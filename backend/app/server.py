@@ -55,7 +55,11 @@ from agents.chat_google_agent import (
 )
 from agents import ask_user as ask_user_registry
 from agents import mcp_client
-from agents.tool_display import summarize_tool_args, summarize_tool_result
+from agents.tool_display import (
+    extract_tool_images,
+    summarize_tool_args,
+    summarize_tool_result,
+)
 from agents.login_context import set_login_context
 from agents.storage import WorkspaceStorageError
 from app import github_app
@@ -1121,6 +1125,12 @@ def _chat_activity_target(name: str, arguments: dict) -> str:
             return value.strip()[:160]
     return ""
 app = FastAPI()
+# The Deepgram Voice Agent WebSocket proxy: one stream carries the
+# hands-free loop (mic PCM up, spoken audio + transcripts back) with the
+# DEEPGRAM_API_KEY kept server-side.
+from app.voice_agent import router as voice_agent_router
+
+app.include_router(voice_agent_router)
 app.mount("/css", StaticFiles(directory=FRONTEND_DIR / "css"), name="css")
 # The shared markdown renderer (/js/markdown.js) is loaded by the app and
 # by the public share page, so a response renders identically in both.
@@ -1760,6 +1770,12 @@ async def _chat_stream(
                                     result["structured"] = mcp_result[
                                         "structured"
                                     ]
+                                # Generated pictures the MCP tool
+                                # returned ride the activity event (and
+                                # the saved history) so the chat and the
+                                # Files tab render them inline.
+                                if mcp_result.get("images"):
+                                    result["images"] = mcp_result["images"]
                         elif name in CHAT_GOOGLE_TOOL_NAMES:
                             result = await execute_chat_google_tool(
                                 name, arguments, google_client
@@ -1788,6 +1804,11 @@ async def _chat_stream(
                     }
                     if detail:
                         finished["result"] = detail
+                    # Generated pictures (an MCP image tool, for example)
+                    # render right in the chat card.
+                    tool_images = extract_tool_images(result)
+                    if tool_images:
+                        finished["images"] = tool_images
                     yield f"data: {json.dumps(finished, ensure_ascii=False)}\n\n"
                     if not failed:
                         # The live status line flips to its past tense
@@ -1805,6 +1826,8 @@ async def _chat_stream(
                         saved_event["args"] = activity["args"]
                     if detail:
                         saved_event["result"] = detail
+                    if tool_images:
+                        saved_event["images"] = tool_images
                     tool_events.append(saved_event)
                     if name in CHAT_FILE_TOOL_NAMES and not failed:
                         # Deliver the fresh file list (with the preview
@@ -4309,20 +4332,20 @@ def get_username(request: Request):
 
 @app.get("/api/voice/config")
 def voice_config(request: Request):
-    """The mobile app's Sarvam speech-to-text key, from the server env.
+    """Whether the Deepgram Voice Agent is configured on this server.
 
-    Setting SARVAM_API_KEY on the service gives every signed-in phone
-    a working voice pipeline (wake word + commands) with zero per-device
-    setup; the app fetches this once at boot. A key typed in the app's
-    Settings still overrides the server's. Note the key is readable by
-    every authenticated user of this deployment — on a private
-    deployment that is exactly what you want, on a public one prefer
-    the per-device Settings key.
+    The mobile app fetches this at boot: when ``voice_agent`` is true,
+    the hands-free loop (wake word + voice commands + spoken replies)
+    is available to every signed-in phone with zero setup — the key
+    itself never leaves the server (the browser talks to
+    ``/ws/voice-agent``, which proxies to Deepgram server-side).
     """
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    return {"sarvam_key": (os.getenv("SARVAM_API_KEY") or "").strip()}
+    return {
+        "voice_agent": bool((os.getenv("DEEPGRAM_API_KEY") or "").strip()),
+    }
 async def _create_chat_name_flow(chat_id, email, user_prompt, client):
     chat_result = (
         sup.table("taut_chats")

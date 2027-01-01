@@ -606,3 +606,32 @@ it. Android's WebView has no on-device SpeechRecognition, so the wake
 engine there is always the Sarvam cloud loop — which is also the
 default everywhere (“Sarvam cloud” in Settings; “Auto” switches to the
 free browser engine first where available).
+
+### The Home tab, the Deepgram voice agent, and MCP images
+
+The mobile app opens on **Home** — the website's home screen, mobile:
+the hero and capability cards, **＋ New Chat / ＋ New Agent**, and the
+example prompt pills (chats, agents, Google & GitHub) that create the
+chat or agent and send the prompt in one tap.
+
+Voice is now the **Deepgram Voice Agent** (`backend/app/voice_agent.py`):
+one browser WebSocket (`/ws/voice-agent`) proxies to
+`wss://agent.deepgram.com/v1/agent/converse` with the server's
+`DEEPGRAM_API_KEY` — the key never reaches the browser, and the route is
+gated on the signed-in session. The browser streams mic PCM through an
+AudioWorklet (linear16 at the device's real rate), plays the returned
+24 kHz frames, and **barge-in** (`UserStartedSpeaking`) clears buffered
+playback instantly — Alexa-style. Saying **"Taut, write a goal to my
+friend"** hands the command to TAUT's own chat/agent APIs; the reply
+streams into the chat and is spoken back through the same Deepgram
+voice (`InjectAgentSpeak`). Deepgram's managed LLM handles the small
+talk briefly (see `DEFAULT_AGENT_PROMPT`). `GET /api/voice/config`
+tells the app whether the key is configured; the Sarvam pipeline is
+gone.
+
+MCP tools that **generate images** now surface them: image content
+items (base64 + mimeType) and image URLs in structured results are
+collected (`mcp_client.call_tool`, `tool_display.extract_tool_images`)
+and ride the chat and agent `tool_activity` events — they render inline
+in the tool cards (live and on reload, capped at 4 pictures) and get a
+gallery in the Files tab of the chat or agent.
