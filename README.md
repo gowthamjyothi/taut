@@ -41,14 +41,29 @@ the tool is listed through the MCP server's catalog and intercepted in
 the task executor (`agents/manager._execute_task`); both lanes share one
 registry (`agents/ask_user`).
 
-## MCP servers: connect your own by URL
+## MCP servers: connect your own by URL — with or without auth
 
 TAUT ships an MCP *server*; it is also an MCP *client*. Every user can
 connect external MCP servers by URL (streamable HTTP or HTTP+SSE):
 click **＋MCP** beside the attach button in the composer (or the **MCP
 servers** link beside BYOK, or the entry in the Your Works dropdown),
 enter a name and the server URL, and TAUT connects immediately — the
-dialog reports how many tools it found. Those tools join every chat
+dialog reports how many tools it found.
+
+Servers that require credentials work too: pick **Bearer token (API
+key)**, **Basic (username + password)**, or **Custom header** (e.g.
+`X-API-Key`) and fill in the secret — the connection is attempted with
+it right away, so a rejected key is reported at add time. Authenticated
+and non-authenticated servers sit side by side (the authenticated ones
+show a 🔒 badge), and the credentials ride every catalog listing and
+tool call for that server. They are stored in the `taut_mcp_servers`
+table's `auth` column as JSON and never echoed back to any browser (the
+list endpoint reports only `authenticated` + `auth_type`). On an older
+table without the column, add it to persist them across restarts:
+
+```sql
+ALTER TABLE taut_mcp_servers ADD COLUMN auth TEXT;
+``` Those tools join every chat
 request as `mcp__<server>__<tool>` functions the model calls like any
 other tool, dispatched through `agents/mcp_client.py`. Unreachable
 servers are skipped per turn with a note in the prompt instead of

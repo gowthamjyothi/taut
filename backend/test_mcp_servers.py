@@ -183,6 +183,8 @@ def _sse_events(body):
 def _reset_server_state():
     server_module._MCP_MEMORY.clear()
     server_module._MCP_TABLE_UNAVAILABLE = False
+    server_module._MCP_AUTH_MEMORY.clear()
+    server_module._MCP_AUTH_COLUMN_UNAVAILABLE = False
     mcp_client._tool_cache.clear()
 
 
@@ -296,7 +298,7 @@ class McpEndpointTests(unittest.IsolatedAsyncioTestCase):
                 McpServerRequest(name="probe", url=SERVER_URL),
                 _fake_request({"email": EMAIL}),
             )
-        listing.assert_awaited_once_with(SERVER_URL, force=True)
+        listing.assert_awaited_once_with(SERVER_URL, force=True, auth=None)
         self.assertEqual(result["added"]["tools"], 1)
         self.assertEqual(
             result["servers"], [{"name": "probe", "url": SERVER_URL}]
@@ -406,7 +408,7 @@ class ChatMcpFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MCP server 'probe'", prompt)
         self.assertIn("mcp__probe__add", prompt)
         call_tool.assert_awaited_once_with(
-            SERVER_URL, "add", {"a": 2, "b": 40}
+            SERVER_URL, "add", {"a": 2, "b": 40}, auth=None
         )
         tool_message = next(
             message

@@ -18,6 +18,8 @@ session.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import re
 import time
 from urllib.parse import urlparse
@@ -69,20 +71,93 @@ def prefixed_tool_name(server_name: str, tool_name: str) -> str:
     return name[:64]
 
 
-async def _with_session(url: str, operation):
+# --- Authentication for MCP servers ---------------------------------------
+#
+# A server added by URL may need credentials — a Bearer token (API key),
+# HTTP Basic, or a custom header like X-API-Key. Both kinds work: a
+# server without auth connects exactly as before, and an authenticated
+# one carries its headers on every connection (the catalog listing and
+# every tool call).
+
+AUTH_TYPES = ("none", "bearer", "basic", "header")
+
+
+def normalize_auth(auth) -> dict | None:
+    """Validate and bound an auth config, or None when it is empty.
+
+    The accepted shapes: {"type": "bearer", "token": ...},
+    {"type": "basic", "username": ..., "password": ...} and
+    {"type": "header", "header_name": ..., "header_value": ...}.
+    Secrets are capped in length; anything incomplete is rejected
+    (None) rather than stored half-empty.
+    """
+    if not isinstance(auth, dict):
+        return None
+    auth_type = str(auth.get("type") or "none").strip().lower()
+    if auth_type not in AUTH_TYPES or auth_type == "none":
+        return None
+    if auth_type == "bearer":
+        token = str(auth.get("token") or "").strip()
+        if not token:
+            return None
+        return {"type": "bearer", "token": token[:2000]}
+    if auth_type == "basic":
+        username = str(auth.get("username") or "").strip()
+        password = str(auth.get("password") or "")
+        if not username and not password:
+            return None
+        return {"type": "basic", "username": username[:200], "password": password[:2000]}
+    header_name = str(auth.get("header_name") or "").strip()
+    header_value = str(auth.get("header_value") or "").strip()
+    if not header_name or not header_value:
+        return None
+    if not re.match(r"^[A-Za-z0-9-]+$", header_name):
+        return None
+    return {
+        "type": "header",
+        "header_name": header_name[:100],
+        "header_value": header_value[:2000],
+    }
+
+
+def build_auth_headers(auth) -> dict[str, str]:
+    """The HTTP headers an auth config adds to every MCP connection."""
+    auth = normalize_auth(auth)
+    if auth is None:
+        return {}
+    if auth["type"] == "bearer":
+        return {"Authorization": f"Bearer {auth['token']}"}
+    if auth["type"] == "basic":
+        credentials = base64.b64encode(
+            f"{auth['username']}:{auth['password']}".encode()
+        ).decode()
+        return {"Authorization": f"Basic {credentials}"}
+    return {auth["header_name"]: auth["header_value"]}
+
+
+def _cache_key(url: str, auth) -> str:
+    """Tool catalogs are cached per URL *and* credentials: the same URL
+    with and without auth can expose different tool lists."""
+    if not auth:
+        return url
+    return url + "|" + json.dumps(auth, sort_keys=True)
+
+
+async def _with_session(url: str, operation, headers: dict | None = None):
     """Run ``await operation(session)`` inside one client session,
     trying streamable HTTP first, then the SSE transport.
 
-    The transport contexts close deterministically around the
-    operation, so one call's teardown can never race the next
+    ``headers`` carries the server's auth (when configured) to both
+    transports. The transport contexts close deterministically around
+    the operation, so one call's teardown can never race the next
     connection. Raises McpConnectError when both transports fail."""
     from mcp.client.sse import sse_client
     from mcp.client.streamable_http import streamablehttp_client
 
     last_error = None
     for open_transport in (
-        lambda: streamablehttp_client(url),
-        lambda: sse_client(url),
+        lambda: streamablehttp_client(url, headers=headers or None),
+        lambda: sse_client(url, headers=headers or None),
     ):
         try:
             async with open_transport() as (read, write, *_rest):
@@ -98,13 +173,18 @@ async def _with_session(url: str, operation):
     )
 
 
-async def list_tools(url: str, force: bool = False) -> list[dict]:
+async def list_tools(
+    url: str, force: bool = False, auth: dict | None = None
+) -> list[dict]:
     """The server's tool catalog: [{name, description, inputSchema}].
 
-    Cached per URL for TOOL_CACHE_TTL_SECONDS; force=True re-lists."""
+    Cached per URL+auth for TOOL_CACHE_TTL_SECONDS; force=True
+    re-lists. An authed server's catalog is listed with its headers, so
+    a 401 surfaces here — at connect time — instead of mid-chat."""
     url = normalize_server_url(url)
+    key = _cache_key(url, auth)
     async with _tool_cache_lock:
-        cached = _tool_cache.get(url)
+        cached = _tool_cache.get(key)
         now = time.monotonic()
         if cached and not force and now - cached[0] < TOOL_CACHE_TTL_SECONDS:
             return cached[1]
@@ -123,16 +203,23 @@ async def list_tools(url: str, force: bool = False) -> list[dict]:
             for schema in (getattr(tool, "inputSchema", None),)
         ]
 
-    tools = await _with_session(url, operation)
+    tools = await _with_session(
+        url, operation, headers=build_auth_headers(auth)
+    )
     for tool in tools:
         tool["inputSchema"].setdefault("type", "object")
     async with _tool_cache_lock:
-        _tool_cache[url] = (time.monotonic(), tools)
+        _tool_cache[key] = (time.monotonic(), tools)
     return tools
 
 
-async def call_tool(url: str, name: str, arguments: dict) -> dict:
-    """Call one tool on the server; {text, structured, is_error}."""
+async def call_tool(
+    url: str, name: str, arguments: dict, auth: dict | None = None
+) -> dict:
+    """Call one tool on the server; {text, structured, is_error}.
+
+    The server's auth headers (when configured) ride this connection
+    like every other one."""
 
     async def operation(session):
         return await asyncio.wait_for(
@@ -140,7 +227,9 @@ async def call_tool(url: str, name: str, arguments: dict) -> dict:
         )
 
     url = normalize_server_url(url)
-    result = await _with_session(url, operation)
+    result = await _with_session(
+        url, operation, headers=build_auth_headers(auth)
+    )
     text = ""
     for content in getattr(result, "content", []) or []:
         text += getattr(content, "text", "") or ""

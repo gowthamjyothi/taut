@@ -115,6 +115,17 @@ class AskUserAnswerRequest(BaseModel):
 class McpServerRequest(BaseModel):
     name: str
     url: str
+    # Optional credentials for MCP servers that require them — a
+    # Bearer token (API key), HTTP Basic, or a custom header like
+    # X-API-Key. auth_type "none" (the default) connects exactly as
+    # before, so authenticated and non-authenticated servers work
+    # side by side.
+    auth_type: Literal["none", "bearer", "basic", "header"] = "none"
+    auth_token: str = ""
+    auth_username: str = ""
+    auth_password: str = ""
+    auth_header_name: str = ""
+    auth_header_value: str = ""
 
 class AgentPluginsRequest(BaseModel):
     plugins: list[str]
@@ -328,46 +339,103 @@ def _clear_user_providers(email):
 # name (mcp__<server>__<tool>) through agents.mcp_client.
 _MCP_MEMORY: dict[str, list[dict]] = {}
 _MCP_TABLE_UNAVAILABLE = False
+# Credentials for servers whose table row predates the auth column (or
+# where the column is missing): they keep working for the process.
+_MCP_AUTH_MEMORY: dict[str, dict[str, dict]] = {}
+_MCP_AUTH_COLUMN_UNAVAILABLE = False
 MCP_SERVERS_MAX_PER_USER = 10
 
 
-def _normalize_mcp_server_entry(entry) -> dict | None:
+def _normalize_mcp_server_entry(entry, auth=None) -> dict | None:
     if not isinstance(entry, dict):
         return None
     name = (entry.get("name") or "").strip()
     url = (entry.get("url") or "").strip()
     if not name or not url:
         return None
-    return {"name": name[:60], "url": url[:600]}
+    normalized = {"name": name[:60], "url": url[:600]}
+    # The auth key rides only when credentials exist, so the no-auth
+    # shape stays exactly {"name", "url"}.
+    if auth is None and isinstance(entry.get("auth"), (dict, str)):
+        auth = _mcp_auth_from_raw(entry.get("auth"))
+    if auth is not None:
+        normalized["auth"] = auth
+    return normalized
+
+
+def _mcp_auth_from_raw(raw):
+    """An auth config from a stored row: a JSON string (the table's
+    text column) or an already-parsed dict."""
+    if isinstance(raw, dict):
+        return mcp_client.normalize_auth(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return mcp_client.normalize_auth(json.loads(raw))
+        except json.JSONDecodeError:
+            return None
+    return None
 
 
 def _load_mcp_servers(email: str) -> list[dict]:
     """The user's saved MCP servers, newest last; [] when none saved.
 
-    Reads the table when available, otherwise the in-memory fallback."""
-    global _MCP_TABLE_UNAVAILABLE
+    Reads the table when available, otherwise the in-memory fallback.
+    Each entry carries the server's auth (when configured) so every
+    connection — the catalog listing and each tool call — is made with
+    its credentials."""
+    global _MCP_TABLE_UNAVAILABLE, _MCP_AUTH_COLUMN_UNAVAILABLE
     if not _MCP_TABLE_UNAVAILABLE:
+        rows = None
         try:
+            columns = (
+                "name, url" if _MCP_AUTH_COLUMN_UNAVAILABLE
+                else "name, url, auth"
+            )
             response = (
                 sup.table("taut_mcp_servers")
-                .select("name, url")
+                .select(columns)
                 .eq("email", email)
                 .order("created_at")
                 .execute()
             )
-            return [
-                normalized
-                for row in response.data or []
-                if (normalized := _normalize_mcp_server_entry(row))
-            ]
+            rows = response.data or []
         except Exception:
-            # The table does not exist (or is blocked): the in-memory
-            # store keeps the feature working for this process.
-            _MCP_TABLE_UNAVAILABLE = True
-            logger.warning(
-                "taut_mcp_servers is unavailable; MCP servers stay in "
-                "memory for this process"
-            )
+            if not _MCP_AUTH_COLUMN_UNAVAILABLE:
+                # Maybe just the auth column is missing (older table):
+                # retry without it and keep auth in memory only.
+                _MCP_AUTH_COLUMN_UNAVAILABLE = True
+                try:
+                    response = (
+                        sup.table("taut_mcp_servers")
+                        .select("name, url")
+                        .eq("email", email)
+                        .order("created_at")
+                        .execute()
+                    )
+                    rows = response.data or []
+                except Exception:
+                    rows = None
+            if rows is None:
+                # The table does not exist (or is blocked): the
+                # in-memory store keeps the feature working.
+                _MCP_TABLE_UNAVAILABLE = True
+                logger.warning(
+                    "taut_mcp_servers is unavailable; MCP servers stay "
+                    "in memory for this process"
+                )
+        if rows is not None:
+            memory_auth = _MCP_AUTH_MEMORY.get(email, {})
+            servers = []
+            for row in rows:
+                # Prefer the table's auth column; fall back to the auth
+                # stashed in memory when the column is unavailable.
+                auth = _mcp_auth_from_raw(row.get("auth"))
+                if auth is None:
+                    auth = memory_auth.get((row.get("name") or "").strip())
+                normalized = _normalize_mcp_server_entry(row, auth=auth)
+                if normalized:
+                    servers.append(normalized)
+            return servers
     return [
         normalized
         for entry in _MCP_MEMORY.get(email, [])
@@ -375,24 +443,47 @@ def _load_mcp_servers(email: str) -> list[dict]:
     ]
 
 
-def _save_mcp_server(email: str, name: str, url: str) -> None:
-    global _MCP_TABLE_UNAVAILABLE
+def _save_mcp_server(email: str, name: str, url: str, auth=None) -> None:
+    global _MCP_TABLE_UNAVAILABLE, _MCP_AUTH_COLUMN_UNAVAILABLE
     if not _MCP_TABLE_UNAVAILABLE:
+        payload = {"email": email, "name": name, "url": url}
+        if auth is not None:
+            payload["auth"] = json.dumps(auth)
         try:
-            sup.table("taut_mcp_servers").upsert({
-                "email": email,
-                "name": name,
-                "url": url,
-            }).execute()
+            sup.table("taut_mcp_servers").upsert(payload).execute()
+            if auth is not None:
+                _MCP_AUTH_MEMORY.setdefault(email, {})[name] = auth
             return
         except Exception:
+            if auth is not None and not _MCP_AUTH_COLUMN_UNAVAILABLE:
+                # Probably the auth column is missing on an older table:
+                # store name/url without it and keep the credentials in
+                # memory (add the column to persist them across
+                # restarts — see the README).
+                _MCP_AUTH_COLUMN_UNAVAILABLE = True
+                logger.warning(
+                    "taut_mcp_servers has no auth column; the server was "
+                    "saved and its credentials stay in memory for this "
+                    "process (ALTER TABLE taut_mcp_servers ADD COLUMN "
+                    "auth TEXT; makes them persistent)"
+                )
+                try:
+                    sup.table("taut_mcp_servers").upsert({
+                        "email": email, "name": name, "url": url,
+                    }).execute()
+                    _MCP_AUTH_MEMORY.setdefault(email, {})[name] = auth
+                    return
+                except Exception:
+                    pass
             _MCP_TABLE_UNAVAILABLE = True
             logger.warning(
                 "taut_mcp_servers is unavailable; the MCP server was "
                 "saved in memory for this process"
             )
-    servers = _MCP_MEMORY.setdefault(email, [])
-    servers.append({"name": name, "url": url})
+    entry = {"name": name, "url": url}
+    if auth is not None:
+        entry["auth"] = auth
+    _MCP_MEMORY.setdefault(email, []).append(entry)
 
 
 def _delete_mcp_server(email: str, name: str) -> bool:
@@ -406,10 +497,26 @@ def _delete_mcp_server(email: str, name: str) -> bool:
             removed = True
         except Exception:
             _MCP_TABLE_UNAVAILABLE = True
+    _MCP_AUTH_MEMORY.get(email, {}).pop(name, None)
     servers = _MCP_MEMORY.get(email, [])
     before = len(servers)
     _MCP_MEMORY[email] = [entry for entry in servers if entry.get("name") != name]
     return removed or len(_MCP_MEMORY[email]) != before
+
+
+def _public_mcp_server(entry: dict) -> dict:
+    """The API shape of one MCP server: name, url, and whether it is
+    authenticated — never the credentials themselves."""
+    public = {"name": entry["name"], "url": entry["url"]}
+    auth = entry.get("auth")
+    if auth:
+        public["auth_type"] = auth["type"]
+        public["authenticated"] = True
+    return public
+
+
+def _public_mcp_servers(email: str) -> list[dict]:
+    return [_public_mcp_server(entry) for entry in _load_mcp_servers(email)]
 
 
 def _invalidate_user_llm(email):
@@ -1540,7 +1647,9 @@ async def _chat_stream(
     mcp_tool_map: dict[str, dict] = {}
     for server in _load_mcp_servers(email):
         try:
-            catalog = await mcp_client.list_tools(server["url"])
+            catalog = await mcp_client.list_tools(
+                server["url"], auth=server.get("auth")
+            )
         except Exception as exc:
             logger.warning(
                 "MCP server %s (%s) could not be listed: %s",
@@ -1567,6 +1676,8 @@ async def _chat_stream(
                 "url": server["url"],
                 "tool": mcp_tool["name"],
                 "server": server["name"],
+                # The server's credentials ride every tool call too.
+                "auth": server.get("auth"),
             }
             schema = mcp_tool["inputSchema"]
             tools.append({
@@ -1750,7 +1861,8 @@ async def _chat_stream(
                             # tools, called through the MCP client.
                             entry = mcp_tool_map[name]
                             mcp_result = await mcp_client.call_tool(
-                                entry["url"], entry["tool"], arguments or {}
+                                entry["url"], entry["tool"], arguments or {},
+                                auth=entry.get("auth"),
                             )
                             if mcp_result["is_error"]:
                                 result = {
@@ -2520,22 +2632,22 @@ async def upload_chat_files(
 
 @app.get("/api/mcp_servers")
 def list_mcp_servers(request: Request):
-    """The user's connected MCP servers, with each one's live tool
-    count (best effort — an unreachable server shows as unavailable)."""
+    """The user's connected MCP servers (public shape: whether each one
+    is authenticated, never the credentials themselves)."""
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    servers = _load_mcp_servers(email)
-    return {"servers": servers}
+    return {"servers": _public_mcp_servers(email)}
 
 
 @app.post("/api/mcp_servers")
 async def add_mcp_server(req: McpServerRequest, request: Request):
     """Connect a new MCP server by URL (added from the home page).
 
-    The URL is validated and the server is contacted right away: its
-    tool catalog must come back (so a typo or dead URL is reported
-    now, with the tool count it brings to the chat)."""
+    The URL is validated and the server is contacted right away — with
+    the submitted credentials when it has any — so its tool catalog
+    must come back: a typo, dead URL, or rejected key is reported now,
+    with the tool count it brings to the chat."""
     email = request.session.get("email")
     if not email:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -2546,6 +2658,25 @@ async def add_mcp_server(req: McpServerRequest, request: Request):
         url = mcp_client.normalize_server_url(req.url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    auth = None
+    if req.auth_type != "none":
+        auth = mcp_client.normalize_auth({
+            "type": req.auth_type,
+            "token": req.auth_token,
+            "username": req.auth_username,
+            "password": req.auth_password,
+            "header_name": req.auth_header_name,
+            "header_value": req.auth_header_value,
+        })
+        if auth is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The {req.auth_type} authentication is missing its "
+                    "credentials (and a custom header name must be "
+                    "letters/digits/dashes)"
+                ),
+            )
     servers = _load_mcp_servers(email)
     if any(entry["name"] == name for entry in servers):
         raise HTTPException(
@@ -2561,7 +2692,7 @@ async def add_mcp_server(req: McpServerRequest, request: Request):
             ),
         )
     try:
-        tools = await mcp_client.list_tools(url, force=True)
+        tools = await mcp_client.list_tools(url, force=True, auth=auth)
     except Exception as exc:
         raise HTTPException(
             status_code=400,
@@ -2570,10 +2701,15 @@ async def add_mcp_server(req: McpServerRequest, request: Request):
                 f"{' '.join(str(exc).split())[:300]}"
             ),
         ) from exc
-    _save_mcp_server(email, name, url)
+    _save_mcp_server(email, name, url, auth)
     return {
-        "servers": _load_mcp_servers(email),
-        "added": {"name": name, "url": url, "tools": len(tools)},
+        "servers": _public_mcp_servers(email),
+        "added": {
+            "name": name,
+            "url": url,
+            "tools": len(tools),
+            "authenticated": auth is not None,
+        },
     }
 
 
@@ -2586,7 +2722,7 @@ def remove_mcp_server(name: str, request: Request):
     removed = _delete_mcp_server(email, name)
     if not removed:
         raise HTTPException(status_code=404, detail="MCP server not found")
-    return {"servers": _load_mcp_servers(email)}
+    return {"servers": _public_mcp_servers(email)}
 
 
 @app.post("/api/chat/{chat_id}/answer")

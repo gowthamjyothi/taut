@@ -3740,3 +3740,38 @@ main {
         width: 1.1em;
     }
 }
+
+/* MCP server authentication: the fields in the add row and the lock
+   badge on an authenticated server's entry. */
+.mcp-auth-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 0;
+}
+
+.mcp-auth-row label {
+    color: #9a9a9a;
+    font-size: 13px;
+}
+
+.mcp-auth-row select,
+.mcp-auth-row input {
+    background: #1b1b1b;
+    border: 1px solid #3d3d3d;
+    border-radius: 8px;
+    color: #eee;
+    font: inherit;
+    font-size: 14px;
+    padding: 8px 10px;
+}
+
+.mcp-server-lock {
+    margin-left: 8px;
+    font-size: 11px;
+    color: #7dd3a7;
+    border: 1px solid #2e5f3f;
+    border-radius: 999px;
+    padding: 1px 8px;
+    vertical-align: 1px;
+}

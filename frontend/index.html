@@ -5845,6 +5845,20 @@
                         <input type="text" id="mcp-url" placeholder="https://example.com/mcp" aria-label="MCP server URL">
                         <button type="button" id="mcp-add">Add MCP server</button>
                     </div>
+                    <div class="mcp-auth-row">
+                        <label for="mcp-auth-type">Authentication (none for open servers)</label>
+                        <select id="mcp-auth-type">
+                            <option value="none">None</option>
+                            <option value="bearer">Bearer token (API key)</option>
+                            <option value="basic">Basic (username + password)</option>
+                            <option value="header">Custom header (e.g. X-API-Key)</option>
+                        </select>
+                        <input type="password" id="mcp-auth-token" placeholder="Bearer token" aria-label="Bearer token" class="mcp-auth-opt" data-auth="bearer" hidden>
+                        <input type="text" id="mcp-auth-user" placeholder="Username" aria-label="Username" class="mcp-auth-opt" data-auth="basic" hidden>
+                        <input type="password" id="mcp-auth-pass" placeholder="Password" aria-label="Password" class="mcp-auth-opt" data-auth="basic" hidden>
+                        <input type="text" id="mcp-auth-header-name" placeholder="Header name (e.g. X-API-Key)" aria-label="Header name" class="mcp-auth-opt" data-auth="header" hidden>
+                        <input type="password" id="mcp-auth-header-value" placeholder="Header value" aria-label="Header value" class="mcp-auth-opt" data-auth="header" hidden>
+                    </div>
                     <p class="share-card-error" id="mcp-error" hidden></p>
                     <button type="button" id="mcp-close">Close</button>
                 </div>`;
@@ -5868,6 +5882,12 @@
                         event.preventDefault();
                         addMcpServer().catch(console.error);
                     }
+                });
+            });
+            const authType = document.getElementById("mcp-auth-type");
+            authType.addEventListener("change", () => {
+                dialog.querySelectorAll(".mcp-auth-opt").forEach(field => {
+                    field.hidden = field.dataset.auth !== authType.value;
                 });
             });
             return dialog;
@@ -5894,6 +5914,13 @@
                 const name = document.createElement("span");
                 name.className = "mcp-server-name";
                 name.textContent = server.name;
+                if (server.authenticated) {
+                    const lock = document.createElement("span");
+                    lock.className = "mcp-server-lock";
+                    lock.textContent = "🔒 " + (server.auth_type || "auth");
+                    lock.title = "Connected with " + (server.auth_type || "") + " authentication";
+                    name.append(lock);
+                }
                 const url = document.createElement("span");
                 url.className = "mcp-server-url";
                 url.textContent = server.url;
@@ -5939,7 +5966,13 @@
                     headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({
                         name: name.value.trim(),
-                        url: url.value.trim()
+                        url: url.value.trim(),
+                        auth_type: document.getElementById("mcp-auth-type").value,
+                        auth_token: (document.getElementById("mcp-auth-token").value || "").trim(),
+                        auth_username: (document.getElementById("mcp-auth-user").value || "").trim(),
+                        auth_password: document.getElementById("mcp-auth-pass").value || "",
+                        auth_header_name: (document.getElementById("mcp-auth-header-name").value || "").trim(),
+                        auth_header_value: document.getElementById("mcp-auth-header-value").value || ""
                     })
                 });
                 if (!response.ok) {
@@ -5951,6 +5984,9 @@
                 renderMcpServers(data.servers || []);
                 name.value = "";
                 url.value = "";
+                dialog.querySelectorAll(".mcp-auth-opt").forEach(field => {
+                    field.value = "";
+                });
                 if (data.added && typeof data.added.tools === "number") {
                     error.textContent =
                         `Connected — ${data.added.tools} tool(s) now available in this chat.`;

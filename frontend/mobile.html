@@ -402,7 +402,9 @@ a { color: var(--accent); text-decoration: none; }
 
 /* MCP rows */
 .mcp-row { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 12px 13px; margin-bottom: 10px; }
+.mcp-row .m-name-row { display: flex; align-items: center; gap: 8px; }
 .mcp-row .m-name { font-weight: 600; }
+.mcp-row .m-lock { flex: none; font-size: 11px; color: var(--green); border: 1px solid #2e5f3f; border-radius: 999px; padding: 2px 8px; }
 .mcp-row .m-url { color: var(--faint); font-size: 12px; word-break: break-all; margin-top: 2px; }
 .mcp-row .m-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
 
@@ -640,6 +642,20 @@ a { color: var(--accent); text-decoration: none; }
           <h3>Connect a server</h3>
           <div class="field"><label for="mcpName">Name</label><input type="text" id="mcpName" placeholder="my-server" autocomplete="off"></div>
           <div class="field"><label for="mcpUrl">Server URL</label><input type="url" id="mcpUrl" placeholder="https://example.com/mcp" autocomplete="off"></div>
+          <div class="field">
+            <label for="mcpAuthType">Authentication <span style="color:var(--faint)">(none for open servers)</span></label>
+            <select id="mcpAuthType">
+              <option value="none">None — the server needs no credentials</option>
+              <option value="bearer">Bearer token (API key)</option>
+              <option value="basic">Basic (username + password)</option>
+              <option value="header">Custom header (e.g. X-API-Key)</option>
+            </select>
+          </div>
+          <div class="field mcp-auth-field" data-auth="bearer" hidden><label for="mcpAuthToken">Bearer token</label><input type="password" id="mcpAuthToken" placeholder="sk-…" autocomplete="off"></div>
+          <div class="field mcp-auth-field" data-auth="basic" hidden><label for="mcpAuthUser">Username</label><input type="text" id="mcpAuthUser" autocomplete="off"></div>
+          <div class="field mcp-auth-field" data-auth="basic" hidden><label for="mcpAuthPass">Password</label><input type="password" id="mcpAuthPass" autocomplete="off"></div>
+          <div class="field mcp-auth-field" data-auth="header" hidden><label for="mcpAuthHeaderName">Header name</label><input type="text" id="mcpAuthHeaderName" placeholder="X-API-Key" autocomplete="off"></div>
+          <div class="field mcp-auth-field" data-auth="header" hidden><label for="mcpAuthHeaderValue">Header value</label><input type="password" id="mcpAuthHeaderValue" placeholder="the key the server expects" autocomplete="off"></div>
           <button class="btn primary" id="mcpAdd">Add MCP server</button>
         </div>
       </div>
@@ -2048,7 +2064,14 @@ function renderMcp() {
   }
   S.mcp.forEach(server => {
     const row = el("div", "mcp-row");
-    row.append(el("div", "m-name", server.name));
+    const nameRow = el("div", "m-name-row");
+    nameRow.append(el("div", "m-name", server.name));
+    if (server.authenticated) {
+      const badge = el("span", "m-lock", "🔒 " + (server.auth_type || "auth"));
+      badge.title = "This server is connected with " + (server.auth_type || "") + " authentication";
+      nameRow.append(badge);
+    }
+    row.append(nameRow);
     row.append(el("div", "m-url", server.url));
     const foot = el("div", "m-foot");
     foot.append(el("span", "hint", "Tools join chats and agents as mcp__" + server.name + "__tool"));
@@ -2071,18 +2094,30 @@ async function addMcpServer() {
   const name = $("mcpName").value.trim();
   const url = $("mcpUrl").value.trim();
   if (!name || !url) { toast("Enter a name and a URL", true); return; }
+  const authType = $("mcpAuthType").value;
+  const body = {
+    name,
+    url,
+    auth_type: authType,
+    auth_token: $("mcpAuthToken").value.trim(),
+    auth_username: $("mcpAuthUser").value.trim(),
+    auth_password: $("mcpAuthPass").value,
+    auth_header_name: $("mcpAuthHeaderName").value.trim(),
+    auth_header_value: $("mcpAuthHeaderValue").value.trim(),
+  };
   const btn = $("mcpAdd");
   btn.disabled = true;
   btn.textContent = "Connecting…";
   try {
-    const res = await api("/api/mcp_servers", { method: "POST", body: { name, url }, err: "Could not connect" });
+    const res = await api("/api/mcp_servers", { method: "POST", body, err: "Could not connect" });
     const data = await res.json();
     S.mcp = data.servers || [];
     renderMcp();
     $("mcpName").value = "";
     $("mcpUrl").value = "";
+    document.querySelectorAll(".mcp-auth-field input").forEach(i => i.value = "");
     if (data.added && typeof data.added.tools === "number") {
-      toast("Connected — " + data.added.tools + " tool(s) now available");
+      toast("Connected — " + data.added.tools + " tool(s) now available" + (data.added.authenticated ? " (authenticated)" : ""));
     }
   } catch (e) {
     toast(e.message, true);
@@ -2599,6 +2634,13 @@ function bind() {
 
   // mcp
   $("mcpAdd").addEventListener("click", addMcpServer);
+  // The auth type select shows only the fields the chosen method needs.
+  $("mcpAuthType").addEventListener("change", () => {
+    const type = $("mcpAuthType").value;
+    document.querySelectorAll(".mcp-auth-field").forEach(field => {
+      field.hidden = field.dataset.auth !== type;
+    });
+  });
 
   // settings
   $("setAutosend").addEventListener("click", () => {
