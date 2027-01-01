@@ -39,10 +39,14 @@ def chat_google_agent_system_prompt(effort: str) -> str:
         "You are TAUT's Google apps agent for the Browser tab. You work "
         "on the signed-in user's real Google account through their Gmail "
         "MCP tools: gmail_search searches their Gmail, gmail_read reads "
-        "one message, gmail_send sends an email, gmail_reply replies in "
-        "a thread, tasks_list lists Google Tasks, tasks_create creates "
-        "one, tasks_complete completes one, calendar_list_events lists "
-        "upcoming events, and calendar_create_event creates an event. "
+        "one message, gmail_send sends an email (pass is_html=true for a "
+        "formatted HTML email, and pass any pictures this chat generated "
+        "in 'images' by filename so they are embedded inline — reference "
+        "them in the HTML as <img src=\"filename\">), gmail_reply replies "
+        "in a thread, tasks_list lists Google Tasks, tasks_create "
+        "creates one, tasks_complete completes one, "
+        "calendar_list_events lists upcoming events, and "
+        "calendar_create_event creates an event. "
         "RULES, in this order:\n"
         "1. OBEY IMMEDIATELY. The user's message is a command, not a "
         "topic for discussion. If they ask to send an email, call "
@@ -121,8 +125,33 @@ CHAT_GOOGLE_TOOL_SCHEMAS = {
                 "description": "Comma-separated addresses.",
             },
             "subject": {"type": "string"},
-            "body": {"type": "string"},
+            "body": {
+                "type": "string",
+                "description": (
+                    "Plain text, or HTML when is_html is true / HTML "
+                    "tags are detected. Reference an attached image "
+                    "as <img src=\"its filename\"> and it renders "
+                    "inline for the recipient."
+                ),
+            },
             "cc": {"type": "string"},
+            "is_html": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Set true to send 'body' as a formatted HTML email "
+                    "(a plain-text fallback is attached automatically)."
+                ),
+            },
+            "images": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Filenames of pictures this chat generated "
+                    "(from result_for_model / the Files tab) to embed "
+                    "inline in the email."
+                ),
+            },
         },
         ["to", "subject", "body"],
     ),
@@ -132,6 +161,11 @@ CHAT_GOOGLE_TOOL_SCHEMAS = {
         {
             "message_id": {"type": "string"},
             "body": {"type": "string"},
+            "is_html": {
+                "type": "boolean",
+                "default": False,
+                "description": "Set true to send the reply as HTML.",
+            },
         },
         ["message_id", "body"],
     ),
@@ -227,7 +261,43 @@ def _error(message: str) -> dict:
     return {"error": str(message)}
 
 
-async def execute_chat_google_tool(name: str, arguments, google_client) -> dict:
+def _resolve_inline_images(arguments: dict, chat_images) -> list[dict]:
+    """Turn the 'images' filenames the model asked for into client
+    payloads, using the pictures this chat generated (the same bytes
+    the Files tab shows), so an emailed <img> reference actually has a
+    picture behind it."""
+    requested = arguments.get("images") or []
+    if isinstance(requested, str):
+        requested = [requested]
+    if not requested:
+        return []
+    available = {
+        str(name).rsplit("/", 1)[-1].lower(): (name, content)
+        for name, content in (chat_images or {}).items()
+    }
+    payloads: list[dict] = []
+    missing: list[str] = []
+    for name in requested:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        match = available.get(name.strip().rsplit("/", 1)[-1].lower())
+        if match is None:
+            missing.append(name)
+            continue
+        payloads.append({"filename": match[0], "content": match[1]})
+    if missing:
+        known = ", ".join(sorted(available)) or "none yet"
+        raise GoogleError(
+            "No generated image named "
+            + ", ".join(missing)
+            + " in this chat (available: " + known + ")"
+        )
+    return payloads
+
+
+async def execute_chat_google_tool(
+    name: str, arguments, google_client, chat_images=None
+) -> dict:
     """Validate and run one Google tool call through the Gmail MCP
     server's own client (the same ``GoogleClient`` methods the MCP
     server registers as tools).
@@ -260,11 +330,14 @@ async def execute_chat_google_tool(name: str, arguments, google_client) -> dict:
                 arguments["subject"],
                 arguments["body"],
                 cc=arguments.get("cc", ""),
+                is_html=bool(arguments.get("is_html", False)),
+                inline_images=_resolve_inline_images(arguments, chat_images),
             )
         if name == "gmail_reply":
             return await google_client.gmail_reply(
                 arguments["message_id"],
                 arguments["body"],
+                is_html=bool(arguments.get("is_html", False)),
             )
         if name == "tasks_list":
             return await google_client.tasks_list(

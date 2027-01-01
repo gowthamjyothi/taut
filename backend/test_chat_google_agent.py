@@ -171,7 +171,8 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
             mock.assert_awaited_once()
             self.assertNotIn("error", result, name)
         client.gmail_send.assert_awaited_once_with(
-            "a@b.test", "s", "b", cc="c@d.test"
+            "a@b.test", "s", "b", cc="c@d.test",
+            is_html=False, inline_images=[],
         )
         client.tasks_create.assert_awaited_once_with(
             "t", notes="n", due="2026-12-31"
@@ -179,6 +180,52 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
         client.calendar_create_event.assert_awaited_once_with(
             "t", "2026-12-31", end="2027-01-01", description="d",
             location="l",
+        )
+
+    async def test_gmail_send_passes_is_html_and_resolves_images(self):
+        client = FakeGoogleClient()
+        png = b"\x89PNG fake-bytes"
+        result = await execute_chat_google_tool(
+            "gmail_send",
+            {
+                "to": "a@b.test",
+                "subject": "s",
+                "body": '<div>Report</div><img src="image_1.png">',
+                "is_html": True,
+                "images": ["image_1.png"],
+            },
+            client,
+            chat_images={"image_1.png": png, "other.png": b"zz"},
+        )
+        self.assertNotIn("error", result)
+        client.gmail_send.assert_awaited_once_with(
+            "a@b.test", "s", '<div>Report</div><img src="image_1.png">',
+            cc="", is_html=True,
+            inline_images=[{"filename": "image_1.png", "content": png}],
+        )
+
+    async def test_gmail_send_missing_image_is_a_clean_error(self):
+        client = FakeGoogleClient()
+        result = await execute_chat_google_tool(
+            "gmail_send",
+            {"to": "a@b.test", "subject": "s", "body": "b",
+             "images": ["nope.png"]},
+            client,
+            chat_images={"image_1.png": b"x"},
+        )
+        self.assertIn("error", result)
+        self.assertIn("nope.png", result["error"])
+        self.assertIn("image_1.png", result["error"])
+
+    async def test_gmail_reply_passes_is_html(self):
+        client = FakeGoogleClient()
+        await execute_chat_google_tool(
+            "gmail_reply",
+            {"message_id": "m-1", "body": "<b>done</b>", "is_html": True},
+            client,
+        )
+        client.gmail_reply.assert_awaited_once_with(
+            "m-1", "<b>done</b>", is_html=True
         )
 
     async def test_every_tool_has_a_status_line(self):

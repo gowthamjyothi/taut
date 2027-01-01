@@ -31,8 +31,8 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "browser_navigate": ("url",),
     "browser_open": ("url", "label"),
     # Gmail (chat tools and the agent Google lane)
-    "gmail_send": ("to", "cc", "subject", "body"),
-    "gmail_reply": ("message_id", "body"),
+    "gmail_send": ("to", "cc", "subject", "body", "is_html"),
+    "gmail_reply": ("message_id", "body", "is_html"),
     "gmail_search": ("query",),
     "gmail_read": ("message_id",),
     "browser_gmail_send": ("to", "subject", "body"),
@@ -57,8 +57,8 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
 
 # Result keys each tool may expose on its card.
 _TOOL_RESULT_KEYS: dict[str, tuple[str, ...]] = {
-    "gmail_send": ("sent", "to", "cc", "subject", "message_id"),
-    "gmail_reply": ("sent", "to", "subject", "message_id"),
+    "gmail_send": ("sent", "to", "cc", "subject", "content_type", "message_id"),
+    "gmail_reply": ("sent", "to", "subject", "content_type", "message_id"),
     "browser_gmail_send": ("sent", "to", "subject"),
     "create_file": ("path", "bytes", "created"),
     "edit_file": ("path", "updated"),

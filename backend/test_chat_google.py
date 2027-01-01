@@ -259,6 +259,141 @@ class GoogleClientTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_gmail_send_html_builds_alternative_multipart(self):
+        client, transport = _client()
+        try:
+            result = await client.gmail_send(
+                "a@b.test",
+                "Report",
+                "<div>Hi<br><b>Team</b></div>",
+                is_html=True,
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(result["content_type"], "html")
+        raw = json.loads(transport.requests[-1].content)["raw"]
+        message = email_lib.message_from_bytes(
+            base64.urlsafe_b64decode(raw)
+        )
+        self.assertTrue(message.is_multipart())
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        parts = message.get_payload()
+        self.assertEqual(
+            parts[0].get_content_type(), "text/plain"
+        )
+        self.assertEqual(parts[1].get_content_type(), "text/html")
+        self.assertIn("Hi", parts[0].get_payload(decode=True).decode("utf-8"))
+        self.assertNotIn(
+            "<div>", parts[0].get_payload(decode=True).decode("utf-8")
+        )
+        self.assertIn(
+            "<b>Team</b>",
+            parts[1].get_payload(decode=True).decode("utf-8"),
+        )
+
+    async def test_gmail_send_autodetects_html_body(self):
+        client, transport = _client()
+        try:
+            result = await client.gmail_send(
+                "a@b.test", "S", "<p>Layout email</p>"
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(result["content_type"], "html")
+        raw = json.loads(transport.requests[-1].content)["raw"]
+        message = email_lib.message_from_bytes(
+            base64.urlsafe_b64decode(raw)
+        )
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+
+    async def test_gmail_send_embeds_inline_images_as_cid(self):
+        client, transport = _client()
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            "AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        )
+        body = (
+            '<div>Report</div><img src="image_1.png">'
+            '<img src="https://example.test/web.png">'
+        )
+        try:
+            result = await client.gmail_send(
+                "a@b.test",
+                "With picture",
+                body,
+                is_html=True,
+                inline_images=[{"filename": "image_1.png", "content": png}],
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(result["content_type"], "html")
+        raw = json.loads(transport.requests[-1].content)["raw"]
+        message = email_lib.message_from_bytes(
+            base64.urlsafe_b64decode(raw)
+        )
+        self.assertEqual(message.get_content_type(), "multipart/related")
+        alternative, image = message.get_payload()
+        self.assertEqual(
+            alternative.get_content_type(), "multipart/alternative"
+        )
+        html_part = alternative.get_payload()[1]
+        html = html_part.get_payload(decode=True).decode("utf-8")
+        self.assertIn('src="cid:image_1.png@taut.inline"', html)
+        # A web-search image URL is a real link: it stays as-is.
+        self.assertIn('src="https://example.test/web.png"', html)
+        self.assertEqual(image.get_content_type(), "image/png")
+        self.assertEqual(
+            image["Content-ID"], "<image_1.png@taut.inline>"
+        )
+        self.assertEqual(
+            image.get_payload(decode=True), png
+        )
+
+    async def test_gmail_send_plain_body_with_images_wraps_them_inline(self):
+        client, transport = _client()
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            "AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        )
+        try:
+            result = await client.gmail_send(
+                "a@b.test",
+                "Plain plus picture",
+                "Line one\nLine two",
+                inline_images=[{"filename": "shot.png", "content": png}],
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(result["content_type"], "text")
+        raw = json.loads(transport.requests[-1].content)["raw"]
+        message = email_lib.message_from_bytes(
+            base64.urlsafe_b64decode(raw)
+        )
+        self.assertEqual(message.get_content_type(), "multipart/related")
+        alternative, image = message.get_payload()
+        plain, html = alternative.get_payload()
+        self.assertEqual(plain.get_content_type(), "text/plain")
+        self.assertIn(
+            "Line one", plain.get_payload(decode=True).decode("utf-8")
+        )
+        self.assertIn("shot.png@taut.inline", html.get_payload(decode=True).decode("utf-8"))
+        self.assertEqual(image["Content-ID"], "<shot.png@taut.inline>")
+
+    async def test_gmail_send_rejects_oversized_images(self):
+        client, _ = _client()
+        try:
+            with self.assertRaises(GoogleError):
+                await client.gmail_send(
+                    "a@b.test",
+                    "S",
+                    "b",
+                    inline_images=[
+                        {"filename": "big.png", "content": b"x" * (11 * 1024 * 1024)}
+                    ],
+                )
+        finally:
+            await client.aclose()
+
     async def test_gmail_reply_keeps_the_thread(self):
         client, transport = _client()
         try:

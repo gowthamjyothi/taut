@@ -20,6 +20,8 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import parseaddr
 from urllib.parse import urlencode
@@ -67,10 +69,223 @@ _CONNECT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MINUTE_PRECISION = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
 
+# Any of these tags in a body means the LLM wrote HTML even when it
+# forgot to set is_html — the sender then flips to a text/html part so
+# Gmail renders the layout instead of dumping raw tags on the reader.
+_HTML_TAG_RE = re.compile(
+    r"<\s*(html|body|head|table|tr|td|th|div|p|br|hr|h[1-6]|a|ul|ol|li"
+    r"|img|b|i|strong|em|span|style|center|blockquote|section|article)\b",
+    re.I,
+)
+_IMG_SRC_RE = re.compile(
+    r"(<img\b[^>]*?\bsrc\s*=\s*[\"'])([^\"']+)([\"'])",
+    re.I,
+)
+
+MAX_INLINE_IMAGES = 10
+MAX_INLINE_IMAGE_TOTAL_BYTES = 10 * 1024 * 1024
+
 
 class GoogleError(ValueError):
     """Raised for every Google-side failure so tool output stays a clean
     message instead of a raw httpx traceback."""
+
+
+def _looks_like_html(body: str) -> bool:
+    """True when the body carries real HTML tags, so it should be sent as
+    a text/html part even if the caller forgot is_html=True."""
+    return bool(_HTML_TAG_RE.search(body or ""))
+
+
+def _strip_html(html: str) -> str:
+    """A readable plain-text fallback for an HTML body (multipart/
+    alternative needs a text/plain part for clients that refuse HTML)."""
+    text = re.sub(r"<br\s*/?>", "\n", html or "", flags=re.I)
+    text = re.sub(r"</\s*(p|div|h[1-6]|li|tr)>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html_lib.unescape(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _safe_content_id(filename: str) -> str:
+    """Content-ID values are RFC-ish message ids: keep them ASCII and
+    unique-ish per file."""
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", filename.rsplit("/", 1)[-1])
+    return f"{stem}@taut.inline"
+
+
+def _normalize_inline_images(inline_images) -> list[dict]:
+    """Validate/normalize image payloads to
+    [{"filename", "content" (raw bytes)}], enforcing the count and
+    total-size caps."""
+    if not inline_images:
+        return []
+    if isinstance(inline_images, dict):
+        inline_images = [
+            {"filename": name, "content": content}
+            for name, content in inline_images.items()
+        ]
+    normalized: list[dict] = []
+    total = 0
+    for item in inline_images:
+        if not isinstance(item, dict):
+            continue
+        filename = str(item.get("filename") or "").strip()
+        content = item.get("content")
+        if isinstance(content, str):
+            try:
+                content = base64.b64decode(
+                    content + "=" * (-len(content) % 4)
+                )
+            except Exception as exc:  # bad base64 from the model
+                raise GoogleError(
+                    f"The image '{filename}' is not valid base64"
+                ) from exc
+        if not filename or not isinstance(content, (bytes, bytearray)):
+            continue
+        content = bytes(content)
+        total += len(content)
+        if total > MAX_INLINE_IMAGE_TOTAL_BYTES:
+            raise GoogleError(
+                "The inline images are too large to email (over "
+                f"{MAX_INLINE_IMAGE_TOTAL_BYTES // (1024 * 1024)} MB)"
+            )
+        normalized.append({"filename": filename, "content": content})
+        if len(normalized) >= MAX_INLINE_IMAGES:
+            break
+    return normalized
+
+
+def _attach_inline_images(html_body: str, images: list[dict]) -> tuple[str, set]:
+    """Point every <img src="..."> that names one of the attached files
+    at its cid: instead — local placeholders (a generated picture's saved
+    filename, a /api/chat/... path) render directly in the inbox, while
+    real http(s) URLs (web-search images) are left untouched.
+
+    Returns the rewritten body plus the filenames that are now
+    referenced, so the caller can append any unreferenced image (it
+    would otherwise ride along invisibly)."""
+    if not images:
+        return html_body, set()
+    by_name = {
+        item["filename"].rsplit("/", 1)[-1].lower(): item
+        for item in images
+    }
+    used: set = set()
+
+    def _swap(match: "re.Match") -> str:
+        src = match.group(2).strip()
+        if src.lower().startswith(("http://", "https://", "cid:", "data:")):
+            return match.group(0)
+        name = src.rsplit("/", 1)[-1].split("?")[0].lower()
+        item = by_name.get(name)
+        if item is None:
+            return match.group(0)
+        used.add(name)
+        return f"{match.group(1)}cid:{_safe_content_id(item['filename'])}{match.group(3)}"
+
+    return _IMG_SRC_RE.sub(_swap, html_body), used
+
+
+def build_gmail_raw_message(
+    to_email: str,
+    subject: str,
+    body: str,
+    cc: str = "",
+    is_html: bool = False,
+    inline_images=None,
+    extra_headers: dict | None = None,
+) -> tuple[dict, str]:
+    """Build the Gmail API ``{"raw": ...}`` payload.
+
+    Plain bodies stay a single text/plain part. HTML bodies (is_html
+    set by the model, or auto-detected from real tags) become
+    multipart/alternative with a stripped-text fallback, and inline
+    images upgrade the structure to multipart/related with a cid:
+    part per image so generated pictures render inside the email.
+
+    Returns ``(payload, content_type)`` where content_type is "html" or
+    "text" — callers surface it so the chat can say which one went out.
+    """
+    images = _normalize_inline_images(inline_images)
+    auto_html = bool(is_html) or _looks_like_html(body)
+    extra_headers = extra_headers or {}
+
+    if not auto_html and not images:
+        message = MIMEText(body, "plain", "utf-8")
+        content_type = "text"
+    else:
+        content_type = "html" if auto_html else "text"
+        html_body = body
+        if not auto_html:
+            # Plain body plus attached pictures: wrap the text in minimal
+            # HTML so the images can sit inline under it.
+            html_body = (
+                "<div>" + html_lib.escape(body).replace("\n", "<br>") + "</div>"
+            )
+        html_body, referenced = _attach_inline_images(html_body, images)
+        # Any attached image the body never referenced is appended, or
+        # it would ride along as an invisible orphan part.
+        for item in images:
+            stem = item["filename"].rsplit("/", 1)[-1].lower()
+            if stem in referenced:
+                continue
+            html_body += (
+                f'<div><img src="cid:{_safe_content_id(item["filename"])}" '
+                'style="max-width:100%"></div>'
+            )
+
+        if images:
+            message = MIMEMultipart("related")
+            alternative = MIMEMultipart("alternative")
+            alternative.attach(MIMEText(_strip_html(html_body), "plain", "utf-8"))
+            alternative.attach(MIMEText(html_body, "html", "utf-8"))
+            message.attach(alternative)
+            for item in images:
+                image = MIMEImage(item["content"])
+                filename = item["filename"].rsplit("/", 1)[-1]
+                image.add_header(
+                    "Content-Disposition", f'inline; filename="{filename}"'
+                )
+                image.add_header("Content-ID", f"<{_safe_content_id(filename)}>")
+                message.attach(image)
+        else:
+            message = MIMEMultipart("alternative")
+            message.attach(MIMEText(_strip_html(html_body), "plain", "utf-8"))
+            message.attach(MIMEText(html_body, "html", "utf-8"))
+
+    message["To"] = to_email
+    if cc:
+        message["Cc"] = cc
+    message["Subject"] = subject
+    for header, value in extra_headers.items():
+        if header and value:
+            message[header] = value
+
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+    return {"raw": raw}, content_type
+
+
+def _parse_inline_images_param(images_json: str) -> list[dict]:
+    """Parse the MCP tool's 'images' parameter (a JSON array of
+    {"filename", "content_base64"}) into client payloads."""
+    text = (images_json or "").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise GoogleError(
+            "'images' must be a JSON array like "
+            '[{"filename": "chart.png", "content_base64": "..."}]'
+        )
+    if not isinstance(parsed, list):
+        raise GoogleError("'images' must be a JSON array of image objects")
+    return [
+        {"filename": item.get("filename"), "content": item.get("content_base64")}
+        for item in parsed
+        if isinstance(item, dict)
+    ]
 
 
 def _error_detail(response: httpx.Response) -> str:
@@ -395,7 +610,13 @@ class GoogleClient:
         }
 
     async def gmail_send(
-        self, to: str, subject: str, body: str, cc: str = ""
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        cc: str = "",
+        is_html: bool = False,
+        inline_images=None,
     ) -> dict:
         recipients = _split_recipients(to)
         cc_recipients = _split_recipients(cc) if (cc or "").strip() else []
@@ -408,15 +629,20 @@ class GoogleClient:
         if len(body) > MAX_BODY_CHARS:
             body = body[:MAX_BODY_CHARS]
 
-        message = MIMEText(body, "plain", "utf-8")
-        message["To"] = ", ".join(recipients)
-        if cc_recipients:
-            message["Cc"] = ", ".join(cc_recipients)
-        message["Subject"] = subject
-        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+        # HTML bodies (flagged by the model or auto-detected) go out as
+        # multipart/alternative with a plain fallback; inline images ride
+        # along as related cid: parts so they render in the inbox.
+        raw_payload, content_type = build_gmail_raw_message(
+            ", ".join(recipients),
+            subject,
+            body,
+            cc=", ".join(cc_recipients),
+            is_html=is_html,
+            inline_images=inline_images,
+        )
 
         response = await self._api(
-            "POST", f"{GMAIL_API_BASE}/messages/send", json={"raw": raw}
+            "POST", f"{GMAIL_API_BASE}/messages/send", json=raw_payload
         )
         sent = response.json()
         return {
@@ -424,11 +650,14 @@ class GoogleClient:
             "to": recipients,
             "cc": cc_recipients,
             "subject": subject,
+            "content_type": content_type,
             "message_id": sent.get("id"),
             "thread_id": sent.get("threadId"),
         }
 
-    async def gmail_reply(self, message_id: str, body: str) -> dict:
+    async def gmail_reply(
+        self, message_id: str, body: str, is_html: bool = False
+    ) -> dict:
         message_id = (message_id or "").strip()
         if not message_id:
             raise GoogleError("A Gmail message id to reply to is required")
@@ -463,26 +692,30 @@ class GoogleClient:
         original_message_id = _header(metadata, "Message-ID")
         references = _header(metadata, "References")
 
-        message = MIMEText(body, "plain", "utf-8")
-        message["To"] = reply_to
-        message["Subject"] = subject[:MAX_SUBJECT_CHARS]
-        if original_message_id:
-            message["In-Reply-To"] = original_message_id
-            message["References"] = " ".join(
-                part
-                for part in (references, original_message_id)
-                if part
-            )
-        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+        raw_payload, content_type = build_gmail_raw_message(
+            reply_to,
+            subject[:MAX_SUBJECT_CHARS],
+            body,
+            is_html=is_html,
+            extra_headers={
+                "In-Reply-To": original_message_id,
+                "References": " ".join(
+                    part
+                    for part in (references, original_message_id)
+                    if part
+                ),
+            },
+        )
 
         response = await self._api(
-            "POST", f"{GMAIL_API_BASE}/messages/send", json={"raw": raw}
+            "POST", f"{GMAIL_API_BASE}/messages/send", json=raw_payload
         )
         sent = response.json()
         return {
             "sent": True,
             "to": reply_to,
             "subject": subject,
+            "content_type": content_type,
             "message_id": sent.get("id"),
             "thread_id": sent.get("threadId"),
         }
@@ -748,22 +981,42 @@ def register_google_tools(mcp: FastMCP):
 
     @mcp.tool()
     async def gmail_send(
-        to: str, subject: str, body: str, cc: str = ""
+        to: str,
+        subject: str,
+        body: str,
+        cc: str = "",
+        is_html: bool = False,
+        images: str = "",
     ) -> dict:
         """Send an email from the signed-in user's Gmail account.
 
-        'to' accepts comma-separated addresses. Only send when the user
-        clearly asked you to send this email.
+        'to' accepts comma-separated addresses. Set is_html=True when
+        'body' is formatted HTML (HTML is also auto-detected from real
+        tags). 'images' is an optional JSON array like
+        [{"filename": "chart.png", "content_base64": "..."}]; each
+        image is embedded inline, and <img src="filename"> references
+        in the body are rewritten to cid: so they render in the inbox.
+        Only send when the user clearly asked you to send this email.
         """
-        return await client.gmail_send(to, subject, body, cc=cc)
+        return await client.gmail_send(
+            to,
+            subject,
+            body,
+            cc=cc,
+            is_html=is_html,
+            inline_images=_parse_inline_images_param(images),
+        )
 
     @mcp.tool()
-    async def gmail_reply(message_id: str, body: str) -> dict:
+    async def gmail_reply(
+        message_id: str, body: str, is_html: bool = False
+    ) -> dict:
         """Reply to one Gmail message, keeping it in its thread.
 
-        Pass the id from gmail_search or gmail_read.
+        Pass the id from gmail_search or gmail_read. Set is_html=True
+        when the reply body is formatted HTML (auto-detected otherwise).
         """
-        return await client.gmail_reply(message_id, body)
+        return await client.gmail_reply(message_id, body, is_html=is_html)
 
     @mcp.tool()
     async def tasks_list(max_results: int = 25) -> dict:

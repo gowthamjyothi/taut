@@ -636,8 +636,11 @@ CHAT_SYSTEM_PROMPT = (
 CHAT_GOOGLE_PROMPT_CONNECTED = (
     " You also work on the user's connected Google account through the "
     "Google tools: gmail_search searches their Gmail, gmail_read reads "
-    "one message, gmail_send sends an email, gmail_reply replies in a "
-    "thread, tasks_list lists Google Tasks, tasks_create creates one, "
+    "one message, gmail_send sends an email (pass is_html=true for a "
+    "formatted HTML email, and pass pictures this chat generated in "
+    "'images' by filename so they embed inline in the email — reference "
+    "them in the HTML as <img src=\"filename\">), gmail_reply replies in "
+    "a thread, tasks_list lists Google Tasks, tasks_create creates one, "
     "tasks_complete completes one, calendar_list_events lists upcoming "
     "events, and calendar_create_event creates an event. For Google "
     "requests: obey immediately — when the user asks you to send an "
@@ -2121,7 +2124,10 @@ async def _chat_stream(
                                     }
                         elif name in CHAT_GOOGLE_TOOL_NAMES:
                             result = await execute_chat_google_tool(
-                                name, arguments, google_client
+                                name, arguments, google_client,
+                                chat_images=_CHAT_IMAGE_FILES.get(
+                                    req.chat_id
+                                ) or {},
                             )
                         else:
                             result = await run_chat_tool(
