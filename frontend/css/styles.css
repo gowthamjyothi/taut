@@ -1034,6 +1034,46 @@ main {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* A hex color in a reply ("Primary: #1E3A8A") renders as a swatch chip:
+   a rounded square of the real color beside the code itself. The
+   .md-color-solo variant is the dot that rides beside a "#3B82F6" written
+   as inline code — there the code span already shows the text. */
+.md-color {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 8px 1px 3px;
+    margin: 0 2px;
+    border: 1px solid #33373f;
+    border-radius: 999px;
+    background: #1e2126;
+    vertical-align: middle;
+}
+
+.md-color-solo {
+    padding: 1px;
+    margin-left: 4px;
+    border-radius: 6px;
+}
+
+.md-color-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1px solid rgba(127, 127, 127, 0.55);
+    flex: none;
+}
+
+.md-color-solo .md-color-dot {
+    border-radius: 3px;
+}
+
+.md-color-hex {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1;
+}
+
 /* Fenced code blocks with a language label and a copy button. */
 .code-block {
     background: #24272c;

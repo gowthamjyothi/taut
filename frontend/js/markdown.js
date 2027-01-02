@@ -1,11 +1,47 @@
 // TAUT's shared markdown renderer.
 //
-// Loaded by index.html (the app) and by share.html (the public read-only
-// share page), so a response renders identically in both places. Every
-// function here is a pure DOM-string builder: model output is always
-// escaped first (see escapeHtml) and only known formatting tags are
-// added around the escaped text, so model output can never inject raw
-// HTML.
+// Loaded by index.html (the app), share.html (the public read-only
+// share page) and mobile.html (the in-app browser view), so a response
+// renders identically everywhere. Every function here is a pure
+// DOM-string builder: model output is always escaped first (see
+// escapeHtml) and only known formatting tags are added around the
+// escaped text, so model output can never inject raw HTML.
+
+// A hex color named in a design reply - "Primary: #1E3A8A", "#fff",
+// "#0000" - renders as a swatch chip: a rounded square of the real
+// color beside the code itself, so "show me the palette for my site"
+// answers with colors you can actually see. CSS takes all four hex
+// lengths (#RGB / #RGBA / #RRGGBB / #RRGGBBAA) directly, and the
+// pattern only admits "#", digits and a-f, so the captured value can
+// drop into the style attribute untouched. The leading character class
+// keeps the # away from places it is not a color: URLs and fragments
+// ("x.com/#fff", "img.png#fff", "?c=#fff"), escaped entities ("&#39;")
+// and "word-#glued" text.
+const COLOR_CHIP_PATTERN =
+    /(^|[^\w;/=.\-])(#[0-9a-fA-F]{8}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{4}|#[0-9a-fA-F]{3})(?![0-9a-fA-F])/g;
+// An inline code span that is nothing but one hex color ("`#3B82F6`")
+// keeps its code look and gains just a lone swatch dot beside it.
+const EXACT_COLOR_PATTERN =
+    /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function buildColorChipHtml(hex)
+{
+    return (
+        '<span class="md-color">'
+        + `<span class="md-color-dot" style="background:${hex}"></span>`
+        + `<span class="md-color-hex">${hex}</span>`
+        + '</span>'
+    );
+}
+
+function buildColorDotHtml(hex)
+{
+    return (
+        '<span class="md-color md-color-solo">'
+        + `<span class="md-color-dot" style="background:${hex}"></span>`
+        + '</span>'
+    );
+}
 
 function escapeHtml(text)
 {
@@ -27,20 +63,41 @@ function renderInlineMarkdown(text)
     });
     html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
     html = html.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+    // Colors become chips here: inline code is already lifted out to
+    // placeholders (so code spans keep their own look), and link/image
+    // markdown has not been turned into tags yet (so a "#fff" sitting in
+    // a URL is still raw text the leading character class rejects).
+    html = html.replace(
+        COLOR_CHIP_PATTERN,
+        (match, before, hex) => before + buildColorChipHtml(hex)
+    );
     // A picture the model links ("![a cat](https://…/cat.png)") renders
     // as a real image in the chat — text and alt are already escaped,
     // and only http(s) URLs pass, so the old "! here it is" link-only
-    // rendering is gone.
+    // rendering is gone. Tags picked up along the way (bold, a color
+    // chip) are stripped from the alt/title text: they are display
+    // markup and would corrupt the attributes.
     html = html.replace(
         /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g,
-        '<img src="$2" alt="$1" title="$1" loading="lazy" class="md-image">'
+        (match, alt, url) => {
+            const clean_alt = alt.replace(/<[^>]*>/g, "");
+            return (
+                `<img src="${url}" alt="${clean_alt}" title="${clean_alt}" `
+                + 'loading="lazy" class="md-image">'
+            );
+        }
     );
     html = html.replace(
         /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
         '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
     );
-    html = html.replace(/\u0000(\d+)\u0000/g, (match, index) =>
-        `<code>${code_spans[Number(index)]}</code>`);
+    html = html.replace(/\u0000(\d+)\u0000/g, (match, index) => {
+        const code = code_spans[Number(index)];
+        const dot = EXACT_COLOR_PATTERN.test(code)
+            ? buildColorDotHtml(code)
+            : "";
+        return `<code>${code}</code>${dot}`;
+    });
     return html;
 }
 
